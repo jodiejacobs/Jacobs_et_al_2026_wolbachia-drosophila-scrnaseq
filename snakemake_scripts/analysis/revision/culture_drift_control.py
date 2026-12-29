@@ -103,6 +103,12 @@ def main():
         adata = adata[keep].copy()
         log.info("restricted to %s: %d cells", args.platform, adata.n_obs)
 
+    controls = [c.strip() for c in args.control_conditions.split(",")]
+    adata = adata[adata.obs[cols["condition"]].astype(str).isin(controls)].copy()
+    log.info("restricted to control conditions %s: %d cells", controls, adata.n_obs)
+    if not adata.n_obs:
+        raise SystemExit(f"none of {controls} present in the object")
+
     if args.batch_col and args.batch_col in adata.obs:
         batch = adata.obs[args.batch_col].astype(str)
     elif args.pilot_replicates:
@@ -123,7 +129,6 @@ def main():
     if adata.obs._batch.nunique() < 2:
         raise SystemExit("only one batch after filtering; nothing to compare")
 
-    controls = [c.strip() for c in args.control_conditions.split(",")]
     rows, jsd_rows = [], []
 
     for cond in controls:
