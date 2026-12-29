@@ -27,3 +27,4 @@ results*
 __pycache__/
 *.pyc
 tools/
+correct_backup/*
