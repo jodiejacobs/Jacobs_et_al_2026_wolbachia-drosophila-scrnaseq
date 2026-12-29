@@ -64,8 +64,7 @@ sc.settings.figdir   = fig_dir
 from titer import (  # noqa: E402
     calculate_wolbachia_titer,
     HOST_rRNA_GENES,
-    WMEL_16S, WMEL_23S, WMEL_5S, WMEL_rRNA_ALL,
-    rRNA_genes,
+    WMEL_16S,
 )
 
 MITO_GENES_FALLBACK = [

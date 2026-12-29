@@ -174,7 +174,23 @@ def main():
     )
     log.info("obs columns: %s", cols)
 
-    comp = titer_components(adata, args.counts_layer)
+    if {"wolbachia_16S_counts", "host_rRNA_counts"} <= set(adata.obs.columns):
+        # Written per sample by snakemake_scripts/filtering/titer.py and
+        # carried through integration, so no raw feature matrix is required.
+        log.info("using wolbachia_16S_counts / host_rRNA_counts from obs")
+        comp = {
+            "wmel16s": adata.obs["wolbachia_16S_counts"].to_numpy(float),
+            "host_nuclear": adata.obs["host_rRNA_counts"].to_numpy(float),
+            "wmel_other": np.zeros(adata.n_obs),
+            "host_mito": np.zeros(adata.n_obs),
+            "contaminant": np.zeros(adata.n_obs),
+            "n_contaminant_features": 0,
+        }
+        log.info("as_pipeline and pre_decontam variants are not meaningful from "
+                 "obs counts alone; report post_decontam_no_mito")
+    else:
+        log.info("obs count columns absent; recomputing from the feature matrix")
+        comp = titer_components(adata, args.counts_layer)
     n_cont = comp.pop("n_contaminant_features")
     log.info("found %d contaminant 16S features (prefix %s)", n_cont, CONTAMINANT_PREFIX)
 

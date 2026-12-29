@@ -25,7 +25,14 @@ import scipy.sparse
 WMEL_16S  = "GQX67_05945"
 WMEL_23S  = "GQX67_00940"
 WMEL_5S   = "GQX67_00945"
-WMEL_rRNA_ALL = [WMEL_16S, WMEL_23S, WMEL_5S]
+# 23S and 5S are listed for reference only and MUST NOT enter the titer.
+# The combined reference carries 16S_* decoy features that absorb contaminant
+# 16S reads from environmental and reagent bacteria, so wMel 16S can be
+# attributed with confidence. There is no equivalent decoy for 23S or 5S, so
+# reads at those loci cannot be separated from contaminating bacteria and
+# would inflate the numerator. The titer therefore uses 16S alone, on both
+# sides of the ratio.
+WMEL_rRNA_ALL = [WMEL_16S, WMEL_23S, WMEL_5S]  # reference only; not for titer
 
 # Host rRNA only. These form the titer denominator alongside the wMel
 # numerator. The wMel loci above are deliberately NOT in this list: when they
@@ -65,20 +72,20 @@ HOST_rRNA_GENES = [
     "FBgn0267515",
 ]
 
-# Kept for backwards compatibility with any caller expecting the old union.
-rRNA_genes = WMEL_rRNA_ALL + HOST_rRNA_GENES
 
 
-def calculate_wolbachia_titer(adata, host_rRNA_genes=None,
-                              wmel_numerator_genes=None):
+def calculate_wolbachia_titer(adata, host_rRNA_genes=None):
     """Per-cell wMel rRNA fraction, on raw counts.
 
         titer = sum(wMel numerator rRNA) / (sum(wMel numerator rRNA) + sum(host rRNA))
 
     which is the formula stated in the Methods and is bounded by [0, 1].
 
-    The numerator defaults to wMel 16S alone, matching the manuscript. Pass
-    wmel_numerator_genes=WMEL_rRNA_ALL to use total wMel rRNA instead.
+    The numerator is wMel 16S alone. This is not configurable: 16S is the only
+    wMel rRNA locus whose reads can be attributed, because the reference's
+    16S_* decoy features absorb contaminant 16S from environmental and reagent
+    bacteria. 23S and 5S have no such decoy, so including them would admit
+    contaminating bacterial reads into the numerator.
 
     Note: host_rRNA_genes must contain host loci only. Including any numerator
     gene here double-counts it and caps the result at 0.5.
@@ -86,7 +93,7 @@ def calculate_wolbachia_titer(adata, host_rRNA_genes=None,
     print("Calculating Wolbachia titer \u2026")
 
     host_rRNA_genes = HOST_rRNA_GENES if host_rRNA_genes is None else host_rRNA_genes
-    wmel_genes = [WMEL_16S] if wmel_numerator_genes is None else wmel_numerator_genes
+    wmel_genes = [WMEL_16S]
 
     overlap = sorted(set(wmel_genes) & set(host_rRNA_genes))
     if overlap:

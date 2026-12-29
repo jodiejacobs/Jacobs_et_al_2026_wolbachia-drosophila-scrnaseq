@@ -1,0 +1,24 @@
+# Tn5 genomic titer, extracted from snakemake_scripts/method_comparison/
+# wMel_genomic_titer.py (#f58020 series, the one matching the scRNA-seq
+# timepoints). genomic_titer is the fraction; _percent is as recorded.
+# CAVEAT: the source carries no replicate or condition labels, only a day
+# and a colour. Replicate numbers here are file order within a day and do
+# NOT necessarily correspond to scRNA-seq replicate 1/2, so match at the
+# condition level rather than replicate to replicate.
+condition,replicate,platform,timepoint,genomic_titer,genomic_titer_percent
+JW18DOX-Ctrl,1,pipseq,0,0.0,0.0
+JW18DOX-Ctrl,2,pipseq,0,0.0,0.0
+JW18DOX-Ctrl,3,pipseq,0,0.0,0.0
+JW18DOX-Ctrl,4,pipseq,0,0.0,0.0
+JW18DOX-Ctrl,5,pipseq,0,0.0,0.0
+JW18wMel-SV-D1,1,pipseq,1,0.002272727273,0.2272727273
+JW18wMel-SV-D1,2,pipseq,1,0.002,0.2
+JW18wMel-SV-D7,1,pipseq,7,0.003574191552,0.3574191552
+JW18wMel-SV-D7,2,pipseq,7,0.004682739436,0.4682739436
+JW18wMel-SV-D28,1,pipseq,28,0.3744752624,37.44752624
+JW18wMel-SV-D28,2,pipseq,28,0.6000745712,60.00745712
+JW18wMel-SV-D56,1,pipseq,56,0.07727070677,7.727070677
+JW18wMel-SV-D56,2,pipseq,56,0.06642842961999999,6.642842962
+JW18wMel-Ctrl,1,pipseq,100,0.1511688835,15.11688835
+JW18wMel-Ctrl,2,pipseq,100,0.1579281647,15.79281647
+JW18wMel-Ctrl,3,pipseq,100,0.37069677419999997,37.06967742
