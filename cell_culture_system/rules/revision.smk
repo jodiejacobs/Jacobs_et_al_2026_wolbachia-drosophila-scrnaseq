@@ -1,8 +1,8 @@
-# Revision analyses for the PLOS Pathogens resubmission.
+# Revision analyses for the resubmission.
 #
-# Include from the main Snakefile:
-#     include: "Snakefile.revision"
-# and add REVISION_TARGETS to rule all's input.
+# Included by the main Snakefile before rule all, which pulls in
+# REVISION_TARGETS. Settings live in config/config.yaml with the other
+# pipeline settings.
 #
 # Every rule here runs on data already in hand. Nothing requires new
 # sequencing. Config keys are read with config.get() and fall back to the
@@ -29,20 +29,20 @@ if config.get("pilot_replicates") or config.get("run_batch_col"):
     REVISION_TARGETS.append(f"{REVISION_DIR}/drift/culture_drift_summary.csv")
 
 REVISION_SCRIPTS = config.get("revision_script_dir", "../snakemake_scripts/analysis/revision")
-SCANPY_ENV = config.get("scanpy_env", "scanpy")
+# SCANPY_ENV comes from the main Snakefile (config["scanpy_env"]).
 
-# The object that still carries GQX67* and 16S_* features. Integration strips
-# them before dimensionality reduction, so titer cannot be recomputed from
-# the clustered object.
-RAW_COUNTS_H5AD = config.get(
-    "revision_raw_counts_h5ad",
-    "results/integrated/integrated_raw_counts.h5ad",
-)
 # The clustered, annotated object used for everything cell-state related.
 ANNOTATED_H5AD = config.get(
     "revision_annotated_h5ad",
     "results/integrated/integrated_by_cellcycle.h5ad",
 )
+# Titer recomputation reads wolbachia_16S_counts and host_rRNA_counts, which
+# snakemake_scripts/filtering/titer.py writes per sample and integration
+# carries through in obs, so the annotated object is enough. Point
+# revision_raw_counts_h5ad at an object that still carries the GQX67* and
+# 16S_* features only to reproduce the superseded denominator; no rule
+# produces such an object, so it must be made by hand.
+RAW_COUNTS_H5AD = config.get("revision_raw_counts_h5ad", "") or ANNOTATED_H5AD
 
 
 rule revision_all:

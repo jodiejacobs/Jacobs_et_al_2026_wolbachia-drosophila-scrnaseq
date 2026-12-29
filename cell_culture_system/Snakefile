@@ -82,8 +82,15 @@ def hms_to_minutes(time_str):
     hours, minutes, seconds = parts
     return max(hours * 60 + minutes + (1 if seconds else 0), 1)
 
+##################################################################
+# Revision analyses. Included here (not at the end) because rule all
+# below pulls in REVISION_TARGETS, which this file defines.
+##################################################################
+include: "rules/revision.smk"
+
 # Main rule that defines the final output
 rule all:
+    default_target: True
     input:
         # Only create outputs for condition-seq_platform combos that exist
         # expand("results/combined/{condition}_{seq_platform}.h5ad",
@@ -147,6 +154,8 @@ rule all:
                platform=config.get("velocity_platforms", ["pipseq", "10x"])),
         "results/velocity/pseudotime_comparison/directionality_summary.csv",
         f"results/scribe/{config.get('scribe_platform', 'pipseq')}/edges.csv",
+        # Revision analyses (rules/revision.smk)
+        *REVISION_TARGETS,
 
 
 # Establish rule precedence
