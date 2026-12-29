@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Correlate the pseudobulk rRNA titer proxy against the Tn5 genomic titer.
+
+Addresses Reviewer 1 major comment 3 ("the ratio has not been benchmarked
+against an independent measure of bacterial load") at the per-sample level,
+and supplies the panel promised by Supplemental Figure S3A-B.
+
+The pseudobulk proxy, not the per-cell mean, is the quantity comparable to a
+bulk genomic titer: both are ratios of summed bacterial to summed host
+material. Comparing the per-cell mean to a bulk measure is a category error
+and is one plausible source of the Table S3 discrepancy.
+
+Also tests for saturation, which Reviewer 1 raises directly ("at high titer,
+the ratio may saturate or scale nonlinearly"), by fitting a linear model to
+both raw and log-log scales and reporting which fits better.
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from revision_common import log, setup_logging, write_table
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--summary", required=True,
+                   help="titer_summary_per_sample.csv")
+    p.add_argument("--genomic", required=True,
+                   help="CSV of Tn5 genomic titer with columns "
+                        "condition, replicate, genomic_titer "
+                        "(optionally platform, timepoint)")
+    p.add_argument("--output-dir", required=True)
+    p.add_argument("--variant", default="post_decontam_no_mito")
+    p.add_argument("--statistic", default="pseudobulk")
+    p.add_argument("--verbose", action="store_true")
+    return p.parse_args()
+
+
+def fit(x, y):
+    """Spearman, Pearson and an OLS slope, on a shared finite subset."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if len(x) < 3:
+        return {"n": len(x)}
+    sr = stats.spearmanr(x, y)
+    pr = stats.pearsonr(x, y)
+    lr = stats.linregress(x, y)
+    return {
+        "n": len(x),
+        "spearman_rho": sr.statistic,
+        "spearman_p": sr.pvalue,
+        "pearson_r": pr.statistic,
+        "pearson_p": pr.pvalue,
+        "slope": lr.slope,
+        "intercept": lr.intercept,
+        "r_squared": lr.rvalue ** 2,
+    }
+
+
+def main():
+    args = parse_args()
+    setup_logging(args.verbose)
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    prox = pd.read_csv(args.summary)
+    prox = prox[prox.variant == args.variant]
+    if prox.empty:
+        raise SystemExit(f"variant {args.variant!r} not in {args.summary}")
+    gen = pd.read_csv(args.genomic)
+    for c in ("condition", "replicate", "genomic_titer"):
+        if c not in gen.columns:
+            raise SystemExit(f"{args.genomic} needs a {c!r} column; has {list(gen.columns)}")
+
+    keys = ["condition", "replicate"]
+    if "platform" in gen.columns and "platform" in prox.columns:
+        keys.append("platform")
+    merged = prox.merge(gen, on=keys, how="inner")
+    if merged.empty:
+        raise SystemExit(
+            "no samples matched between the proxy summary and the genomic "
+            f"titer on {keys}. Check label spelling in both files."
+        )
+    log.info("matched %d samples on %s", len(merged), keys)
+
+    x = merged["genomic_titer"].to_numpy(float)
+    y = merged[args.statistic].to_numpy(float)
+
+    results = {"scale_linear": fit(x, y)}
+    pos = (x > 0) & (y > 0)
+    if pos.sum() >= 3:
+        results["scale_log10"] = fit(np.log10(x[pos]), np.log10(y[pos]))
+
+    res = pd.DataFrame(results).T.reset_index(names="model")
+    write_table(res, out / "titer_vs_genomic_fits.csv")
+    write_table(merged[keys + [args.statistic, "genomic_titer", "n_cells"]],
+                out / "titer_vs_genomic_matched.csv")
+
+    # A log-log slope near 1 means the proxy scales proportionally with load;
+    # a slope well below 1 is the compression Reviewer 1 predicts at high titer.
+    if "scale_log10" in results:
+        slope = results["scale_log10"].get("slope")
+        if slope is not None:
+            log.info("log-log slope = %.3f (1.0 = proportional, <1 = compressed "
+                     "at high titer)", slope)
+
+    fig, axes = plt.subplots(1, 2, figsize=(9, 4.2))
+    for ax, logscale in zip(axes, [False, True]):
+        for cond, g in merged.groupby("condition"):
+            ax.scatter(g["genomic_titer"], g[args.statistic], s=38,
+                       label=cond, alpha=0.85, edgecolor="white", linewidth=0.5)
+        if logscale:
+            ax.set_xscale("log"); ax.set_yscale("log")
+            ax.set_title("log-log")
+        else:
+            ax.set_title("linear")
+        ax.set_xlabel("Tn5 genomic titer (wMel / host reads)")
+        ax.set_ylabel(f"rRNA proxy ({args.statistic})")
+        ax.spines[["top", "right"]].set_visible(False)
+    r = results["scale_linear"]
+    if "spearman_rho" in r:
+        axes[0].annotate(
+            f"Spearman $\\rho$ = {r['spearman_rho']:.3f}\n"
+            f"p = {r['spearman_p']:.2g}, n = {r['n']} libraries",
+            xy=(0.04, 0.96), xycoords="axes fraction", va="top", fontsize=8)
+    axes[1].legend(frameon=False, fontsize=7, loc="best")
+    fig.suptitle("rRNA mispriming proxy vs independent genomic titer", fontsize=10)
+    fig.tight_layout()
+    path = out / "titer_vs_genomic.pdf"
+    fig.savefig(path, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".png"), dpi=300, bbox_inches="tight")
+    log.info("wrote %s", path)
+
+
+if __name__ == "__main__":
+    main()

@@ -1010,7 +1010,7 @@ rule pseudotime_gene_importance:
         flag     = touch("results/pseudotime_genes/{sample}/.done")
     params:
         script      = config.get("pseudotime_gene_script",
-                          "scripts/method_comparison/pseudotime_gene_importance.py"),
+                          "../snakemake_scripts/method_comparison/pseudotime_gene_importance.py"),
         outdir      = "results/pseudotime_genes/{sample}",
         program_dir = "results/nmf_programs",
     log:
@@ -1231,7 +1231,7 @@ rule run_tradeseq:
         sce    = "results/pseudotime_genes/{sample}/tradeseq_sce.rds",
         flag   = touch("results/pseudotime_genes/{sample}/tradeseq.done")
     params:
-        script = "scripts/method_comparison/run_tradeseq.R",
+        script = "../snakemake_scripts/method_comparison/run_tradeseq.R",
         outdir = "results/pseudotime_genes/{sample}",
         nknots = config.get("tradeseq_nknots", 6),
     log:

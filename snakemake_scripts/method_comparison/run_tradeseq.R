@@ -49,10 +49,10 @@ has_ggrepel <- requireNamespace("ggrepel", quietly = TRUE)
 
 args <- commandArgs(trailingOnly = TRUE)
 
-parse_arg <- function(flag, default = NULL) {
+parse_arg <- function(flag, default) {
     idx <- which(args == flag)
     if (length(idx) == 0) {
-        if (is.null(default)) stop(sprintf("Required argument %s not provided", flag))
+        if (missing(default)) stop(sprintf("Required argument %s not provided", flag))
         return(default)
     }
     return(args[idx + 1])

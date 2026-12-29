@@ -139,7 +139,7 @@ def plot_transcriptional_activity(adata, output_dir, sample_name):
     if 'leiden_colors' in adata.uns:
         palette = dict(zip(clusters, adata.uns['leiden_colors']))
     else:
-        cmap = plt.colormaps.get_cmap('tab20')
+        cmap = plt.get_cmap('tab20')
         palette = {c: cmap(i % 20) for i, c in enumerate(clusters)}
 
     fig, axes = plt.subplots(1, 2, figsize=(16, 6))
@@ -556,7 +556,7 @@ def plot_enrichment_network(sig_df, output_dir, sample_name,
     legend_els = [plt.scatter([], [], c=[c_colors[c]], s=80,
                               label=f'Cluster {c}', alpha=0.9)
                   for c in cluster_list]
-    for sig_val, lbl in [(5, 'p=0.01'), (10, 'p=1e-10'), (20, 'p=1e-20')]:
+    for sig_val, lbl in [(2, 'p=0.01'), (10, 'p=1e-10'), (20, 'p=1e-20')]:
         legend_els.append(plt.scatter([], [], c='gray',
                                       s=sig_val * 80 + 100, alpha=0.6, label=lbl))
     ax.legend(handles=legend_els, loc='upper left', bbox_to_anchor=(1.01, 1),
@@ -614,7 +614,11 @@ def plot_enrichment_network(sig_df, output_dir, sample_name,
     plt.close()
     print(f"    Saved: GO_network_per_cluster.pdf")
 
-    nx.write_graphml(G, f"{output_dir}/{sample_name}_GO_enrichment_network.graphml")
+    G_out = G.copy()
+    for n in G_out.nodes:
+        G_out.nodes[n]['gene_set'] = ';'.join(sorted(G_out.nodes[n]['gene_set']))
+    nx.write_graphml(G_out, f"{output_dir}/{sample_name}_GO_enrichment_network.graphml")
+    
     print(f"    Saved: GO_enrichment_network.graphml")
 
 

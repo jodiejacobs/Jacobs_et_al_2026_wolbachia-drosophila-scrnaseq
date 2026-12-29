@@ -1,0 +1,70 @@
+# Revision-analysis settings. Merge into config/config.yaml, or pass with
+# --configfile alongside the main config.
+
+# --- Paths -------------------------------------------------------------
+revision_script_dir: "../snakemake_scripts/analysis/revision"
+
+# Object that still carries GQX67* (Wolbachia) and 16S_* (contaminant)
+# features. integrate.py removes them before HVG selection, so titer cannot
+# be recomputed from integrated_with_cellcycle.h5ad. If no such object was
+# kept, rerun the concatenation step with the feature-removal block disabled
+# and write it here.
+revision_raw_counts_h5ad: "results/integrated/integrated_raw_counts.h5ad"
+
+# Clustered, cell-cycle-annotated object for all cell-state analyses.
+revision_annotated_h5ad: "results/integrated/integrated_by_cellcycle.h5ad"
+
+# Tn5 genomic titer, one row per library.
+# Required columns: condition, replicate, genomic_titer
+# Optional: platform, timepoint
+genomic_titer_table: "config/genomic_titer.csv"
+
+# Optional: newline-separated gene list for library-level pseudobulk tests
+# (e.g. the wave-defining genes fz, aos, ovo, LysX).
+revision_gene_list: ""
+
+# Optional: JSON overriding the built-in Drosophila DDR gene sets.
+ddr_gene_sets: ""
+
+tradeseq_summary: "results/pseudotime_genes/wolbachia_infection/summary_dynamic_genes.csv"
+
+# --- Condition labels --------------------------------------------------
+# Must match bio_condition exactly. Check against
+# results/revision/composition/dataset_inventory.csv after the first run.
+uninfected_control_condition: "JW18DOX-Ctrl"
+infected_control_condition: "JW18wMel-Ctrl"
+mock_sv_condition: "JW18DOX-SV-D1"   # samples.csv uses the -D1 suffix
+infected_d1_condition: "JW18wMel-SV-D1"
+control_conditions: "JW18DOX-Ctrl,JW18wMel-Ctrl"
+
+# --- Analysis settings -------------------------------------------------
+# Reviewer 3 asks for within-platform analysis; the time course is PIPseq.
+revision_platform: "pipseq"          # obs["method"] values are pipseq / 10x, lowercase
+pseudotime_col: "sceptic_pseudotime"
+titer_quantiles: 4
+cluster_marker_top_n_revision: 50
+
+# Drop cells whose host+wMel rRNA denominator is below this when computing
+# per-cell titer statistics. 0 keeps all cells and reproduces Table S3.
+# Setting it to 10 tests whether the low-denominator tail drives the
+# uninfected PIPseq mean that Reviewer 3 queried.
+revision_min_denominator: 0
+
+# Separating the pilot run from the post-thaw libraries, for the drift
+# control. Set ONE of these.
+# In samples.csv the control lines carry replicates 1 and 2 from the first
+# PIPseq run (Jacobs_10524_241203B9) and replicate 3 from the second
+# (pipseq_pilot_2 / Jacobs_11374_251121B9). Replicate number alone does NOT
+# separate runs dataset-wide, because D7/D28/D56 also use replicates 1 and 2
+# but come from the second run. culture_drift_control.py restricts to
+# control_conditions before splitting, so "1,2" is correct there and nowhere
+# else. Prefer run_batch_col if obs carries a run label.
+run_batch_col: ""            # e.g. "batch" or "dataset", if it encodes the run
+pilot_replicates: "1,2"      # control conditions only; see note above
+
+# --- Resources ---------------------------------------------------------
+revision_partition: "medium"
+revision_mem: 64000
+revision_time: "2:00:00"
+revision_threads: 8
+scanpy_env: "scanpy"

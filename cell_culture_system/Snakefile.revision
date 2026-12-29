@@ -1,0 +1,386 @@
+# Revision analyses for the PLOS Pathogens resubmission.
+#
+# Include from the main Snakefile:
+#     include: "Snakefile.revision"
+# and add REVISION_TARGETS to rule all's input.
+#
+# Every rule here runs on data already in hand. Nothing requires new
+# sequencing. Config keys are read with config.get() and fall back to the
+# paths below, so config/config.yaml only needs the keys you want to change.
+
+REVISION_DIR = "results/revision"
+
+REVISION_TARGETS = [
+    f"{REVISION_DIR}/titer_summary/titer_summary_per_sample.csv",
+    f"{REVISION_DIR}/titer_summary/titer_discrimination.csv",
+    f"{REVISION_DIR}/decontamination/decontamination_effect_pseudobulk_no_mito.csv",
+    f"{REVISION_DIR}/within_platform/within_platform_summary.csv",
+    f"{REVISION_DIR}/d1_mock_baseline/d1_marker_survival.csv",
+    f"{REVISION_DIR}/replicate_stats/library_level_tests.csv",
+    f"{REVISION_DIR}/composition/cluster_dominance.csv",
+    f"{REVISION_DIR}/ddr/ddr_library_level_tests.csv",
+]
+
+# titer_vs_genomic and culture_drift need inputs the pipeline does not
+# produce, so they are requested only when their config keys are set.
+if config.get("genomic_titer_table"):
+    REVISION_TARGETS.append(f"{REVISION_DIR}/titer_vs_genomic/titer_vs_genomic_fits.csv")
+if config.get("pilot_replicates") or config.get("run_batch_col"):
+    REVISION_TARGETS.append(f"{REVISION_DIR}/drift/culture_drift_summary.csv")
+
+REVISION_SCRIPTS = config.get("revision_script_dir", "../snakemake_scripts/analysis/revision")
+SCANPY_ENV = config.get("scanpy_env", "scanpy")
+
+# The object that still carries GQX67* and 16S_* features. Integration strips
+# them before dimensionality reduction, so titer cannot be recomputed from
+# the clustered object.
+RAW_COUNTS_H5AD = config.get(
+    "revision_raw_counts_h5ad",
+    "results/integrated/integrated_raw_counts.h5ad",
+)
+# The clustered, annotated object used for everything cell-state related.
+ANNOTATED_H5AD = config.get(
+    "revision_annotated_h5ad",
+    "results/integrated/integrated_by_cellcycle.h5ad",
+)
+
+
+rule revision_all:
+    input:
+        REVISION_TARGETS
+
+
+rule revision_titer_summary:
+    """Recompute per-sample titer three ways, pre/post decontamination.
+
+    Answers Reviewer 3 major 1 and Reviewer 1 major 3.
+    """
+    input:
+        h5ad = RAW_COUNTS_H5AD
+    output:
+        per_sample    = f"{REVISION_DIR}/titer_summary/titer_summary_per_sample.csv",
+        per_condition = f"{REVISION_DIR}/titer_summary/titer_summary_per_condition.csv",
+        discrimination= f"{REVISION_DIR}/titer_summary/titer_discrimination.csv"
+    params:
+        script     = f"{REVISION_SCRIPTS}/recompute_titer_summary.py",
+        outdir     = f"{REVISION_DIR}/titer_summary",
+        layer_flag = ("--counts-layer " + config["revision_counts_layer"]
+                      if config.get("revision_counts_layer") else ""),
+        min_den    = config.get("revision_min_denominator", 0),
+        uninfected = config.get("uninfected_control_condition", "JW18DOX-Ctrl"),
+        infected   = config.get("infected_control_condition", "JW18wMel-Ctrl")
+    log:
+        "logs/revision/titer_summary.log"
+    threads: 2
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        slurm_time      = config.get("revision_time", "2:00:00")
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --min-denominator {params.min_den} \
+            --uninfected-condition {params.uninfected} \
+            --infected-condition {params.infected} \
+            {params.layer_flag} \
+            --verbose
+        """
+
+
+rule revision_decontamination_effect:
+    """Paired before/after panel for contaminant 16S removal (Reviewer 3)."""
+    input:
+        summary = f"{REVISION_DIR}/titer_summary/titer_summary_per_sample.csv"
+    output:
+        table = f"{REVISION_DIR}/decontamination/decontamination_effect_pseudobulk_no_mito.csv",
+        tests = f"{REVISION_DIR}/decontamination/decontamination_effect_tests.csv",
+        plot  = f"{REVISION_DIR}/decontamination/decontamination_effect_pseudobulk_no_mito.pdf"
+    params:
+        script = f"{REVISION_SCRIPTS}/decontamination_effect.py",
+        outdir = f"{REVISION_DIR}/decontamination"
+    log:
+        "logs/revision/decontamination_effect.log"
+    threads: 1
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = 8000,
+        slurm_time      = "30:00"
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --summary {input.summary} \
+            --output-dir {params.outdir} \
+            --statistic pseudobulk --mito no_mito --verbose
+        """
+
+
+rule revision_titer_vs_genomic:
+    """Pseudobulk proxy against Tn5 genomic titer (Reviewer 1 major 3).
+
+    config["genomic_titer_table"] must point at a CSV with columns
+    condition, replicate, genomic_titer.
+    """
+    input:
+        summary = f"{REVISION_DIR}/titer_summary/titer_summary_per_sample.csv",
+        genomic = config.get("genomic_titer_table", "config/genomic_titer.csv")
+    output:
+        fits    = f"{REVISION_DIR}/titer_vs_genomic/titer_vs_genomic_fits.csv",
+        matched = f"{REVISION_DIR}/titer_vs_genomic/titer_vs_genomic_matched.csv",
+        plot    = f"{REVISION_DIR}/titer_vs_genomic/titer_vs_genomic.pdf"
+    params:
+        script = f"{REVISION_SCRIPTS}/titer_vs_genomic.py",
+        outdir = f"{REVISION_DIR}/titer_vs_genomic"
+    log:
+        "logs/revision/titer_vs_genomic.log"
+    threads: 1
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = 8000,
+        slurm_time      = "30:00"
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --summary {input.summary} \
+            --genomic {input.genomic} \
+            --output-dir {params.outdir} --verbose
+        """
+
+
+rule revision_within_platform_titer:
+    """Titer-to-cell-state associations within each platform (Reviewer 3 major 2)."""
+    input:
+        h5ad = ANNOTATED_H5AD
+    output:
+        summary = f"{REVISION_DIR}/within_platform/within_platform_summary.csv",
+        by_clus = f"{REVISION_DIR}/within_platform/within_platform_titer_by_cluster.csv"
+    params:
+        script = f"{REVISION_SCRIPTS}/within_platform_titer.py",
+        outdir = f"{REVISION_DIR}/within_platform",
+        pt_col = config.get("pseudotime_col", "sceptic_pseudotime"),
+        n_q    = config.get("titer_quantiles", 4)
+    log:
+        "logs/revision/within_platform_titer.log"
+    threads: 2
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        slurm_time      = config.get("revision_time", "2:00:00")
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --pseudotime-col {params.pt_col} \
+            --n-quantiles {params.n_q} --verbose
+        """
+
+
+rule revision_d1_mock_baseline:
+    """Re-run Day 1 against the mock shell-vial control (Reviewer 2)."""
+    input:
+        h5ad = ANNOTATED_H5AD
+    output:
+        composition = f"{REVISION_DIR}/d1_mock_baseline/d1_cluster_composition.csv",
+        survival    = f"{REVISION_DIR}/d1_mock_baseline/d1_marker_survival.csv",
+        vs_mock     = f"{REVISION_DIR}/d1_mock_baseline/d1_markers_vs_mock_sv.csv"
+    params:
+        script    = f"{REVISION_SCRIPTS}/d1_mock_sv_baseline.py",
+        outdir    = f"{REVISION_DIR}/d1_mock_baseline",
+        untreated = config.get("uninfected_control_condition", "JW18DOX-Ctrl"),
+        mock      = config.get("mock_sv_condition", "JW18DOX-SV-D1"),
+        d1        = config.get("infected_d1_condition", "JW18wMel-SV-D1"),
+        platform  = config.get("revision_platform", "pipseq"),
+        top_n     = config.get("cluster_marker_top_n_revision", 50)
+    log:
+        "logs/revision/d1_mock_baseline.log"
+    threads:
+        config.get("revision_threads", 8)
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        slurm_time      = config.get("revision_time", "4:00:00")
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --untreated {params.untreated} \
+            --mock-sv {params.mock} \
+            --infected-d1 {params.d1} \
+            --platform {params.platform} \
+            --top-n {params.top_n} --verbose
+        """
+
+
+rule revision_replicate_level_stats:
+    """Library-level re-tests of the principal comparisons (Reviewer 1 major 2)."""
+    input:
+        h5ad = ANNOTATED_H5AD
+    output:
+        values = f"{REVISION_DIR}/replicate_stats/library_level_values.csv",
+        tests  = f"{REVISION_DIR}/replicate_stats/library_level_tests.csv"
+    params:
+        script   = f"{REVISION_SCRIPTS}/replicate_level_stats.py",
+        outdir   = f"{REVISION_DIR}/replicate_stats",
+        platform = config.get("revision_platform", "pipseq"),
+        genes_flag = ("--genes " + config["revision_gene_list"]
+                      if config.get("revision_gene_list") else "")
+    log:
+        "logs/revision/replicate_level_stats.log"
+    threads: 2
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        slurm_time      = config.get("revision_time", "2:00:00")
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --platform {params.platform} \
+            {params.genes_flag} \
+            --verbose
+        """
+
+
+rule revision_composition_table:
+    """Dataset inventory and cluster composition (Reviewer 3 major 2)."""
+    input:
+        h5ad = ANNOTATED_H5AD
+    output:
+        inventory = f"{REVISION_DIR}/composition/dataset_inventory.csv",
+        clusters  = f"{REVISION_DIR}/composition/cluster_composition.csv",
+        dominance = f"{REVISION_DIR}/composition/cluster_dominance.csv"
+    params:
+        script = f"{REVISION_SCRIPTS}/dataset_composition_table.py",
+        outdir = f"{REVISION_DIR}/composition",
+        pt_col = config.get("pseudotime_col", "sceptic_pseudotime")
+    log:
+        "logs/revision/composition_table.log"
+    threads: 1
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 32000),
+        slurm_time      = "1:00:00"
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --pseudotime-col {params.pt_col} --verbose
+        """
+
+
+rule revision_culture_drift:
+    """Pilot vs post-thaw drift in the untreated control lines (Reviewer 1 major 1)."""
+    input:
+        h5ad = ANNOTATED_H5AD
+    output:
+        summary = f"{REVISION_DIR}/drift/culture_drift_summary.csv"
+    params:
+        script    = f"{REVISION_SCRIPTS}/culture_drift_control.py",
+        outdir    = f"{REVISION_DIR}/drift",
+        platform  = config.get("revision_platform", "pipseq"),
+        batch_flag = ("--batch-col " + config["run_batch_col"]
+                      if config.get("run_batch_col") else ""),
+        pilot_flag = ("--pilot-replicates " + config["pilot_replicates"]
+                      if config.get("pilot_replicates") else ""),
+        controls  = config.get("control_conditions", "JW18DOX-Ctrl,JW18wMel-Ctrl")
+    log:
+        "logs/revision/culture_drift.log"
+    threads: 2
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        slurm_time      = config.get("revision_time", "2:00:00")
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --platform {params.platform} \
+            --control-conditions {params.controls} \
+            {params.batch_flag} \
+            {params.pilot_flag} \
+            --verbose
+        """
+
+
+rule revision_ddr_dynamics:
+    """DNA damage response scores against titer, phase and pseudotime.
+
+    Supports the reframe around the cell-cycle phenotype.
+    """
+    input:
+        h5ad    = ANNOTATED_H5AD,
+        mapping = config["transcripts_to_genes"]
+    output:
+        coverage = f"{REVISION_DIR}/ddr/ddr_gene_set_coverage.csv",
+        tests    = f"{REVISION_DIR}/ddr/ddr_library_level_tests.csv"
+    params:
+        script   = f"{REVISION_SCRIPTS}/ddr_gene_dynamics.py",
+        outdir   = f"{REVISION_DIR}/ddr",
+        platform = config.get("revision_platform", "pipseq"),
+        pt_col   = config.get("pseudotime_col", "sceptic_pseudotime"),
+        tradeseq = config.get(
+            "tradeseq_summary",
+            "results/pseudotime_genes/wolbachia_infection/summary_dynamic_genes.csv"),
+        gene_sets_flag = ("--gene-sets " + config["ddr_gene_sets"]
+                          if config.get("ddr_gene_sets") else "")
+    log:
+        "logs/revision/ddr_dynamics.log"
+    threads: 4
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        slurm_time      = config.get("revision_time", "2:00:00")
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --gene-id-map {input.mapping} \
+            --platform {params.platform} \
+            --pseudotime-col {params.pt_col} \
+            --tradeseq {params.tradeseq} \
+            {params.gene_sets_flag} \
+            --verbose
+        """
