@@ -1,4 +1,5 @@
-in_vivo_translation/
+iin_vivo_translation/results_pub/
+n_vivo_translation/
 cell_culture_system/.snakemake/
 .snakemake/
 cell_culture_system/results*
