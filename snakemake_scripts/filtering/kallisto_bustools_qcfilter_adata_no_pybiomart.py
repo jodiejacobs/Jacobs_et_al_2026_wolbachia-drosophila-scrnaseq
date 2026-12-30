@@ -341,6 +341,14 @@ def qc_plots(adata, fig_dir, svd_subsample=5000,
     cutoff, how = call_cells(umi_per_cell, method=cell_call,
                              fixed_cutoff=cell_call_cutoff)
     num_cells = int((knee >= cutoff).sum())
+    qs = [50, 75, 90, 95, 99, 99.9, 99.99]
+    print("  UMI rank curve: " + ", ".join(
+        f"p{q}={np.percentile(knee, q):.0f}" for q in qs)
+        + f", max={knee[0]:.0f}, barcodes>=10={int((knee >= 10).sum()):,}")
+    if how == "inflection" and cutoff <= 10:
+        print("  WARNING: the inflection search returned the floor (10 UMIs), so it "
+              "found no knee. Cell calling has effectively fallen back to min_genes. "
+              "Check the knee plot and consider --cell_call fixed.")
 
     fig, ax = plt.subplots(figsize=(7, 5))
     ax.loglog(knee, cell_set, linewidth=2, color="g")
@@ -443,20 +451,15 @@ def process_data_with_metrics(key, matrix, log_to_file=True):
     try:
         all_metrics = []
 
-        print("\n=== Calculating Wolbachia titer ===")
-        adata = calculate_wolbachia_titer(adata)
-
         raw_metrics = calculate_qc_metrics(adata, sample_name=key, stage="raw")
         all_metrics.append(raw_metrics)
         print_qc_summary(raw_metrics)
 
-        print("\n=== Doublet detection ===")
-        adata = identify_doublets(adata, fig_dir)
-        all_metrics.append(
-            calculate_qc_metrics(adata, sample_name=key,
-                                  stage="post_doublet_detection"))
-        print_qc_summary(all_metrics[-1])
-
+        # Cell calling comes first. Everything below is meaningless on the raw
+        # droplet matrix: a 10X run carries ~1.5M barcodes of which ~1% are
+        # cells, so Scrublet spends hours fitting empty droplets and sets its
+        # threshold from them, and a per-cell titer summary is dominated by
+        # barcodes that contain no RNA at all.
         print("\n=== QC filtering ===")
         filtered_adata = qc_plots(adata, fig_dir, cell_call=args.cell_call,
                                   cell_call_cutoff=args.cell_call_cutoff)
@@ -464,6 +467,16 @@ def process_data_with_metrics(key, matrix, log_to_file=True):
 
         all_metrics.append(
             calculate_qc_metrics(filtered_adata, sample_name=key, stage="filtered"))
+        print_qc_summary(all_metrics[-1])
+
+        print("\n=== Calculating Wolbachia titer ===")
+        filtered_adata = calculate_wolbachia_titer(filtered_adata)
+
+        print("\n=== Doublet detection ===")
+        filtered_adata = identify_doublets(filtered_adata, fig_dir)
+        all_metrics.append(
+            calculate_qc_metrics(filtered_adata, sample_name=key,
+                                  stage="post_doublet_detection"))
         print_qc_summary(all_metrics[-1])
 
         print("\n=== Normalising ===")
