@@ -46,6 +46,9 @@ parser.add_argument("--cell_call", choices=("inflection", "fixed"), default="inf
                          "rank/UMI curve (default), or a fixed cutoff")
 parser.add_argument("--cell_call_cutoff", type=float, default=100,
                     help="UMI cutoff when --cell_call fixed (default: 100)")
+parser.add_argument("--titer_mode", choices=("ratio", "proportion"), default="ratio",
+                    help="wMel 16S / host rRNA (ratio, unbounded, default) or "
+                         "wMel 16S / (wMel 16S + host rRNA) (proportion, 0-1)")
 
 args   = parser.parse_args()
 input  = args.input
@@ -470,7 +473,8 @@ def process_data_with_metrics(key, matrix, log_to_file=True):
         print_qc_summary(all_metrics[-1])
 
         print("\n=== Calculating Wolbachia titer ===")
-        filtered_adata = calculate_wolbachia_titer(filtered_adata)
+        filtered_adata = calculate_wolbachia_titer(filtered_adata,
+                                                   mode=args.titer_mode)
 
         print("\n=== Doublet detection ===")
         filtered_adata = identify_doublets(filtered_adata, fig_dir)

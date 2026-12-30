@@ -74,12 +74,17 @@ HOST_rRNA_GENES = [
 
 
 
-def calculate_wolbachia_titer(adata, host_rRNA_genes=None):
-    """Per-cell wMel rRNA fraction, on raw counts.
+def calculate_wolbachia_titer(adata, host_rRNA_genes=None, mode="ratio"):
+    """Per-cell wMel rRNA abundance relative to host rRNA, on raw counts.
 
-        titer = sum(wMel numerator rRNA) / (sum(wMel numerator rRNA) + sum(host rRNA))
+        mode="ratio"       titer = sum(wMel 16S) / sum(host rRNA)
+        mode="proportion"  titer = sum(wMel 16S) / (sum(wMel 16S) + sum(host rRNA))
 
-    which is the formula stated in the Methods and is bounded by [0, 1].
+    "ratio" is unbounded above and is the same quantity as the Tn5 genomic
+    titer, a symbiont-to-host ratio, so the two can be compared directly and
+    a doubling of bacterial load is a doubling of the value. "proportion" is
+    bounded by [0, 1] and compresses differences as load rises, since it
+    approaches 1 asymptotically however much wMel rRNA is present.
 
     The numerator is wMel 16S alone. This is not configurable: 16S is the only
     wMel rRNA locus whose reads can be attributed, because the reference's
@@ -118,20 +123,34 @@ def calculate_wolbachia_titer(adata, host_rRNA_genes=None):
     wMel_total = _sum_genes(wMel_present)
     host_total = _sum_genes(host_present)
 
-    denom = wMel_total + host_total
-    # No rRNA detected at all: titer is undefined, recorded as 0. The count of
-    # such cells is reported so it can be stated in the Methods.
-    n_undefined = int((denom == 0).sum())
+    if mode not in ("ratio", "proportion"):
+        raise ValueError(f"mode must be 'ratio' or 'proportion', got {mode!r}")
+
+    denom = host_total if mode == "ratio" else wMel_total + host_total
+    # Neither wMel nor host rRNA detected: no evidence either way, recorded as 0.
+    n_empty = int(((wMel_total == 0) & (host_total == 0)).sum())
+    # wMel rRNA but no host rRNA: the ratio is undefined, recorded as NaN so it
+    # is dropped from summaries rather than standing in as a large finite value.
+    n_undefined = int(((denom == 0) & (wMel_total > 0)).sum())
     titer = np.divide(wMel_total, denom, out=np.zeros_like(wMel_total),
                       where=denom > 0)
+    if n_undefined:
+        titer[(denom == 0) & (wMel_total > 0)] = np.nan
 
     adata.obs['wolbachia_titer'] = titer
+    adata.obs['wolbachia_titer_mode'] = mode
     adata.obs['wolbachia_16S_counts'] = wMel_total
     adata.obs['host_rRNA_counts'] = host_total
-    print(f"  Mean: {titer.mean():.4f}  Median: {np.median(titer):.4f}  "
-          f"Max: {titer.max():.4f}")
+    finite = titer[np.isfinite(titer)]
+    print(f"  Mode: {mode} ("
+          f"{'unbounded wMel 16S / host rRNA' if mode == 'ratio' else 'bounded [0, 1]'})")
+    print(f"  Mean: {np.mean(finite):.4f}  Median: {np.median(finite):.4f}  "
+          f"Max: {np.max(finite):.4f}  "
+          f"p99: {np.percentile(finite, 99):.4f}" if finite.size else "  no finite values")
     print(f"  wMel numerator genes used: {wMel_present}")
     print(f"  Host rRNA genes present:   {len(host_present)}")
-    print(f"  Cells with no rRNA detected (titer set to 0): {n_undefined} "
+    print(f"  Cells with no rRNA at all (titer 0): {n_empty} "
+          f"({100 * n_empty / adata.n_obs:.2f}%)")
+    print(f"  Cells with wMel but no host rRNA (titer NaN): {n_undefined} "
           f"({100 * n_undefined / adata.n_obs:.2f}%)")
     return adata

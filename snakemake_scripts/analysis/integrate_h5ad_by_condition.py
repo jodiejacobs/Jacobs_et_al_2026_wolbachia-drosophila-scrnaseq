@@ -100,7 +100,9 @@ def integrate(files, out_path, fig_dir, sample, batch_key, min_cells, min_genes,
         # Scale to the data, not a fixed cap. The titer was previously capped
         # at 0.5 by a double-counted denominator; it now spans [0, 1], so a
         # hardcoded vmax=0.50 would saturate the colour scale.
-        titer_vmax = float(combined.obs['wolbachia_titer'].quantile(0.99)) or 1.0
+        titer_vmax = float(combined.obs['wolbachia_titer'].quantile(0.99))
+        if not np.isfinite(titer_vmax) or titer_vmax <= 0:
+            titer_vmax = 1.0
         sc.pl.umap(combined, color='wolbachia_titer', vmin=0.0, vmax=titer_vmax,
                    save=f'_{sample}_bbknn_titer.pdf')
         sc.pl.umap(combined, color='log1p_wolbachia_titer', save=f'_{sample}_log1p_bbknn_titer.pdf')
