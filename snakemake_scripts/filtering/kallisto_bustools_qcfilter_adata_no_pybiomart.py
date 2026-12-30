@@ -41,6 +41,11 @@ parser.add_argument("--scrublet_max_cells", type=int, default=10000,
                     help="Max cells for Scrublet subsampling (default: 10000)")
 parser.add_argument("--n_pcs_scrublet",     type=int, default=20,
                     help="PCs for Scrublet (default: 20)")
+parser.add_argument("--cell_call", choices=("inflection", "fixed"), default="inflection",
+                    help="UMI threshold for calling cells: per-library inflection of the "
+                         "rank/UMI curve (default), or a fixed cutoff")
+parser.add_argument("--cell_call_cutoff", type=float, default=100,
+                    help="UMI cutoff when --cell_call fixed (default: 100)")
 
 args   = parser.parse_args()
 input  = args.input
@@ -243,7 +248,44 @@ def density_scatter(x, y, ax=None, sort=True, bins=20, **kwargs):
     return ax.scatter(x, y, c=z, **kwargs)
 
 
-def qc_plots(adata, fig_dir, svd_subsample=5000):
+def call_cells(umi_per_cell, method="inflection", fixed_cutoff=100, min_umi=10):
+    """Per-library UMI threshold separating cells from empty droplets.
+
+    A fixed cutoff cannot serve libraries of different depth: the same floor
+    leaves a tail of near-empty barcodes in the shallower library and none in
+    the deeper one. That biases any per-cell ratio whose numerator is sparse,
+    such as the Wolbachia rRNA titer, because the numerator is zero in those
+    barcodes while the abundant host rRNA denominator is not.
+
+    "inflection" takes the steepest point of the rank-vs-UMI curve in log-log
+    space, the usual droplet knee, computed separately for each library.
+
+    Returns (cutoff, method_used).
+    """
+    umi = np.sort(np.asarray(umi_per_cell, dtype=float))[::-1]
+    umi = umi[umi > 0]
+    if method == "fixed" or umi.size < 50:
+        return float(fixed_cutoff), "fixed"
+    x = np.log10(np.arange(1, umi.size + 1))
+    y = np.log10(umi)
+    # Evaluate on a fixed log-spaced grid so cost does not grow with barcode
+    # count; a raw 10X matrix can carry several hundred thousand barcodes.
+    n  = int(min(1000, umi.size))
+    xi = np.linspace(x[0], x[-1], n)
+    yi = np.interp(xi, x, y)
+    w  = min(11, n if n % 2 else n - 1)                    # odd running-median window
+    yi = np.median(np.lib.stride_tricks.sliding_window_view(
+        np.pad(yi, w // 2, mode="edge"), w), axis=1)
+    lo, hi = int(0.05 * n), int(0.95 * n)
+    if hi - lo < 10:
+        return float(fixed_cutoff), "fixed"
+    i = lo + int(np.argmin(np.gradient(yi, xi)[lo:hi]))
+    rank = min(int(round(10 ** xi[i])), umi.size)
+    return float(max(umi[rank - 1], min_umi)), "inflection"
+
+
+def qc_plots(adata, fig_dir, svd_subsample=5000,
+             cell_call="inflection", cell_call_cutoff=100):
     """QC plots + knee-plot filtering.
 
     SVD is computed on a subsample (default 5000 cells) for speed.
@@ -293,13 +335,12 @@ def qc_plots(adata, fig_dir, svd_subsample=5000):
     else:
         umi_per_cell = adata.X.sum(axis=1)
 
-    cutoff = 100
     knee   = np.sort(umi_per_cell)[::-1]        # descending
     cell_set = np.arange(len(knee))
 
-    # Vectorised: find last index where knee > cutoff
-    above    = knee > cutoff
-    num_cells = int(above.sum()) - 1             # index of last cell above cutoff
+    cutoff, how = call_cells(umi_per_cell, method=cell_call,
+                             fixed_cutoff=cell_call_cutoff)
+    num_cells = int((knee >= cutoff).sum())
 
     fig, ax = plt.subplots(figsize=(7, 5))
     ax.loglog(knee, cell_set, linewidth=2, color="g")
@@ -310,11 +351,12 @@ def qc_plots(adata, fig_dir, svd_subsample=5000):
     plt.savefig(f"{fig_dir}/knee_plot.pdf", bbox_inches='tight')
     plt.close(fig)
 
-    print(f"Knee plot: {num_cells:,} cells above {cutoff} UMI threshold")
+    print(f"Cell calling ({how}): threshold {cutoff:.0f} UMIs, "
+          f"{num_cells:,} of {len(knee):,} barcodes retained")
 
     # ── Filter cells ──────────────────────────────────────────────────────────
     sc.pp.filter_cells(adata, min_genes=200)
-    sc.pp.filter_cells(adata, min_counts=knee[num_cells])
+    sc.pp.filter_cells(adata, min_counts=cutoff)
     print(f"After knee filtering: {adata.n_obs} cells")
 
     # ── Mitochondrial % ───────────────────────────────────────────────────────
@@ -416,7 +458,8 @@ def process_data_with_metrics(key, matrix, log_to_file=True):
         print_qc_summary(all_metrics[-1])
 
         print("\n=== QC filtering ===")
-        filtered_adata = qc_plots(adata, fig_dir)
+        filtered_adata = qc_plots(adata, fig_dir, cell_call=args.cell_call,
+                                  cell_call_cutoff=args.cell_call_cutoff)
         del adata; gc.collect()
 
         all_metrics.append(

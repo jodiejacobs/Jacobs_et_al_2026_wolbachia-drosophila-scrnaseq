@@ -11,7 +11,14 @@ cyclum_env: '/private/groups/russelllab/jodie/miniforge3/envs/cyclum'
 fastq_dir: "/private/groups/russelllab/jodie/sequencing_data/scRNAseq/PIP-seq_cells/Jacobs_10524_241203B9" # Add the path to the directory containing the FASTQ files for pipseq
 combine_script: "../snakemake_scripts/analysis/integrate_h5ad_by_condition.py" 
 kallisto_index: "../reference/KB_Drosophila_melanogaster_wMel_combined_16S/transcripts.idx" 
-filter_script: "../snakemake_scripts/filtering/kallisto_bustools_qcfilter_adata_no_pybiomart.py" # Changes to remove biomart dependancy on 3/25/26
+filter_script: "../snakemake_scripts/filtering/kallisto_bustools_qcfilter_adata_no_pybiomart.py"
+
+# Cell calling. "inflection" finds each library's own knee on the rank/UMI
+# curve. The previous behaviour was a fixed 100-UMI floor for every library,
+# which kept a tail of near-empty barcodes in the shallower ones and biased
+# the Wolbachia titer, whose numerator is sparse. Set "fixed" to restore it.
+cell_call: "inflection"
+cell_call_cutoff: 100 # Changes to remove biomart dependancy on 3/25/26
 cell_cycle_script: "../snakemake_scripts/analysis/cyclum_cell_cycle.py"
 cyclum_analysis_script: "../snakemake_scripts/analysis/cyclum_cellcycle_analysis.py"
 transcripts_to_genes: "../reference/KB_Drosophila_melanogaster_wMel_combined_16S/transcripts_to_genes.txt"

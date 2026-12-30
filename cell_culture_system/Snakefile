@@ -282,7 +282,9 @@ rule filter_h5ad:
     output:
         filtered_h5ad = "results/filtered_h5ad/{sample_id}.h5ad"
     params:
-        script = config["filter_script"]
+        script = config["filter_script"],
+        cell_call = config.get("cell_call", "inflection"),
+        cell_call_cutoff = config.get("cell_call_cutoff", 100)
     log:
         "logs/filter/{sample_id}.log"
     threads:
@@ -304,7 +306,9 @@ rule filter_h5ad:
 
         python {params.script} \
             --input {input} \
-            --output {output.filtered_h5ad} 
+            --output {output.filtered_h5ad} \
+            --cell_call {params.cell_call} \
+            --cell_call_cutoff {params.cell_call_cutoff} 
         
         echo "Compressing original h5ad file"
         gzip {input}
