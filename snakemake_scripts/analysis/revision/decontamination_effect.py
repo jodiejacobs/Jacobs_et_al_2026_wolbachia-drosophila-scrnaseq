@@ -23,11 +23,17 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from scipy import stats
 
-from revision_common import log, setup_logging, write_table
+from revision_common import guard, bail, log, setup_logging, write_table
 
+
+
+OUTPUTS = ["decontamination_effect_{stat}_{mito}.csv",
+           "decontamination_effect_tests.csv",
+           "decontamination_effect_{stat}_{mito}.pdf"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -56,7 +62,8 @@ def main():
     keys = ["condition", "platform", "replicate"]
     paired = pre.merge(post, on=keys, suffixes=("_pre", "_post"))
     if paired.empty:
-        raise SystemExit("no paired samples; check --mito and the summary file")
+        bail("no paired samples; check --mito and the summary file",
+             [out / n.format(stat=args.statistic, mito=args.mito) for n in OUTPUTS])
 
     paired["delta"] = paired[f"{args.statistic}_post"] - paired[f"{args.statistic}_pre"]
     paired["pct_reduction"] = 100 * (
@@ -70,14 +77,28 @@ def main():
     # the same library is measured twice.
     rows = []
     for platform, g in paired.groupby("platform"):
-        if len(g) >= 5:
-            w = stats.wilcoxon(g[f"{args.statistic}_pre"], g[f"{args.statistic}_post"])
+        pre = g[f"{args.statistic}_pre"].to_numpy(float)
+        post = g[f"{args.statistic}_post"].to_numpy(float)
+        if len(g) >= 5 and np.allclose(pre, post, rtol=0, atol=0):
+            # Every library is identical before and after decontamination.
+            # This is the expected result, not a failure: the contaminant
+            # 16S_* features never enter the titer, so removing them cannot
+            # change it. A signed-rank test is undefined on all-zero
+            # differences, so record the finding instead of testing for it.
             rows.append({"platform": platform, "n_libraries": len(g),
-                         "statistic": w.statistic, "p_value": w.pvalue})
+                         "statistic": 0.0, "p_value": 1.0,
+                         "note": "identical pre and post; no test performed"})
+            log.info("platform %s: decontamination changed no library's titer "
+                     "(%d libraries identical to the bit)", platform, len(g))
+        elif len(g) >= 5:
+            w = stats.wilcoxon(pre, post)
+            rows.append({"platform": platform, "n_libraries": len(g),
+                         "statistic": w.statistic, "p_value": w.pvalue,
+                         "note": ""})
         else:
             rows.append({"platform": platform, "n_libraries": len(g),
-                         "statistic": pd.NA,
-                         "p_value": pd.NA})
+                         "statistic": pd.NA, "p_value": pd.NA,
+                         "note": "too few libraries for a signed-rank test"})
             log.info("platform %s has %d libraries: too few for a signed-rank "
                      "test, report the paired values only", platform, len(g))
     write_table(pd.DataFrame(rows), out / "decontamination_effect_tests.csv")
@@ -112,4 +133,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

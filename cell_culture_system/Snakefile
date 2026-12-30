@@ -898,6 +898,10 @@ rule project_to_cell_cycle:
         ref_h5ad   = "results/integrated/integrated_uninfected_with_cellcycle.h5ad"
     output:
         projected_h5ad = "results/integrated/integrated_by_cellcycle.h5ad",
+        # The script also writes the reference + query object. It carries the
+        # uninfected JW18DOX-Ctrl cells, which the projected file does not,
+        # because that file holds query cells only.
+        combined_h5ad  = "results/integrated/integrated_by_cellcycle_combined.h5ad",
         flag           = touch("results/cellcycle_projection/.done")
     params:
         script = config["project_cell_cycle_script"]

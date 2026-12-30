@@ -38,8 +38,11 @@ import scipy.sparse as sp
 from scipy import stats
 from scipy.spatial.distance import jensenshannon
 
-from revision_common import log, resolve_many, setup_logging, write_table
+from revision_common import guard, bail, log, resolve_many, setup_logging, write_table
 
+
+
+OUTPUTS = ["culture_drift_summary.csv"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -107,7 +110,7 @@ def main():
     adata = adata[adata.obs[cols["condition"]].astype(str).isin(controls)].copy()
     log.info("restricted to control conditions %s: %d cells", controls, adata.n_obs)
     if not adata.n_obs:
-        raise SystemExit(f"none of {controls} present in the object")
+        bail(f"none of {controls} present in the object", [out / n for n in OUTPUTS])
 
     if args.batch_col and args.batch_col in adata.obs:
         batch = adata.obs[args.batch_col].astype(str)
@@ -117,17 +120,17 @@ def main():
                          "pilot", "post_thaw")
         batch = pd.Series(batch, index=adata.obs_names)
     else:
-        raise SystemExit(
+        bail(  # cannot separate the batches
             "Cannot separate pilot from post-thaw libraries. Pass "
             "--batch-col if the object carries a run label, or "
             "--pilot-replicates with the replicate labels from the pilot run. "
             f"Replicate values present: "
-            f"{sorted(adata.obs[cols['replicate']].astype(str).unique())}"
-        )
+            f"{sorted(adata.obs[cols['replicate']].astype(str).unique())}",
+            [out / n for n in OUTPUTS])
     adata.obs["_batch"] = batch.values
     log.info("batch sizes: %s", adata.obs._batch.value_counts().to_dict())
     if adata.obs._batch.nunique() < 2:
-        raise SystemExit("only one batch after filtering; nothing to compare")
+        bail("only one batch after filtering; nothing to compare", [out / n for n in OUTPUTS])
 
     rows, jsd_rows = [], []
 
@@ -193,4 +196,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

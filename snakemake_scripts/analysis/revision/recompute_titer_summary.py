@@ -35,6 +35,8 @@ import numpy as np
 import pandas as pd
 
 from revision_common import (
+    guard,
+    bail,
     CONTAMINANT_PREFIX,
     HOST_RRNA,
     HOST_RRNA_MITO,
@@ -52,6 +54,9 @@ from revision_common import (
 
 STATS = ["mean_per_cell", "median_per_cell", "pseudobulk"]
 
+
+
+OUTPUTS = ["titer_summary_per_sample.csv", "titer_summary_per_condition.csv", "titer_discrimination.csv"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -79,7 +84,7 @@ def titer_components(adata, counts_layer):
 
     num_idx, num_found = feature_index(view, [WMEL_16S_GENE])
     if len(num_idx) == 0:
-        raise SystemExit(
+        raise ValueError(
             f"{WMEL_16S_GENE} not in the matrix. The integration step removes "
             f"GQX67* features before clustering, so run this on an object that "
             f"still carries them (pre-HVG, e.g. the per-sample h5ad or the "
@@ -190,7 +195,10 @@ def main():
                  "obs counts alone; report post_decontam_no_mito")
     else:
         log.info("obs count columns absent; recomputing from the feature matrix")
-        comp = titer_components(adata, args.counts_layer)
+        try:
+            comp = titer_components(adata, args.counts_layer)
+        except ValueError as exc:
+            bail(exc, [out / n for n in OUTPUTS])
     n_cont = comp.pop("n_contaminant_features")
     log.info("found %d contaminant 16S features (prefix %s)", n_cont, CONTAMINANT_PREFIX)
 
@@ -263,4 +271,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

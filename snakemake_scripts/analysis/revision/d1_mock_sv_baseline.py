@@ -42,8 +42,11 @@ import scanpy as sc
 from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
-from revision_common import log, resolve_many, setup_logging, write_table
+from revision_common import guard, bail, log, resolve_many, setup_logging, write_table
 
+
+
+OUTPUTS = ["d1_cluster_composition.csv", "d1_marker_survival.csv", "d1_markers_vs_mock_sv.csv"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -155,10 +158,10 @@ def main():
     if args.platform.lower() != "all":
         keep = adata.obs[plat_col].astype(str).str.contains(args.platform, case=False)
         if not keep.any():
-            raise SystemExit(
+            bail(
                 f"no cells with platform matching {args.platform!r}; "
-                f"values present: {sorted(adata.obs[plat_col].unique())}"
-            )
+                f"values present: {sorted(adata.obs[plat_col].unique())}",
+                [out / n for n in OUTPUTS])
         adata = adata[keep].copy()
         log.info("restricted to %s: %d cells", args.platform, adata.n_obs)
 
@@ -166,9 +169,9 @@ def main():
     present = set(adata.obs[cond_col].astype(str))
     missing = [c for c in conditions if c not in present]
     if missing:
-        raise SystemExit(
-            f"conditions not found: {missing}. Present: {sorted(present)}"
-        )
+        bail(
+            f"conditions not found: {missing}. Present: {sorted(present)}",
+            [out / n for n in OUTPUTS])
 
     comp = composition(adata.obs, cond_col, clus_col, conditions)
     write_table(comp, out / "d1_cluster_composition.csv")
@@ -191,8 +194,8 @@ def main():
                      args.mock_sv, args.top_n, args.min_cells)
 
     if m_untreated.empty or m_mock.empty:
-        raise SystemExit("no cluster had enough cells in both conditions; "
-                         "lower --min-cells or pool platforms")
+        bail("no cluster had enough cells in both conditions; "
+                         "lower --min-cells or pool platforms", [out / n for n in OUTPUTS])
 
     write_table(m_untreated, out / "d1_markers_vs_untreated.csv")
     write_table(m_mock, out / "d1_markers_vs_mock_sv.csv")
@@ -221,4 +224,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

@@ -32,8 +32,11 @@ from pathlib import Path
 import anndata as ad
 import pandas as pd
 
-from revision_common import log, resolve_many, setup_logging, write_table
+from revision_common import guard, log, resolve_many, setup_logging, write_table
 
+
+
+OUTPUTS = ["dataset_inventory.csv", "cluster_composition.csv", "cluster_dominance.csv"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -111,4 +114,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

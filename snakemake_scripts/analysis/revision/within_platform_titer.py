@@ -34,8 +34,11 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from revision_common import log, resolve_obs, resolve_many, setup_logging, write_table
+from revision_common import guard, log, resolve_obs, resolve_many, setup_logging, write_table
 
+
+
+OUTPUTS = ["within_platform_summary.csv", "within_platform_titer_by_cluster.csv"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -187,4 +190,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

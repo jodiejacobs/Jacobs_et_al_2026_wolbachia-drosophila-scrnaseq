@@ -32,7 +32,7 @@ import pandas as pd
 import scanpy as sc
 from scipy import stats
 
-from revision_common import log, resolve_many, setup_logging, write_table
+from revision_common import guard, bail, log, resolve_many, setup_logging, write_table
 
 # Curated from FlyBase. Checkpoint kinases, sensors, effectors and repair
 # factors; the ATR/Chk1 axis (mei-41/grp) is the one expected to hold cells
@@ -60,6 +60,9 @@ DEFAULT_GENE_SETS = {
     "apoptosis": ["hid", "rpr", "grim", "Dronc", "Drice", "Dcp-1", "Diap1"],
 }
 
+
+
+OUTPUTS = ["ddr_gene_set_coverage.csv", "ddr_library_level_tests.csv"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -150,8 +153,8 @@ def main():
         scored.append(name)
     write_table(pd.DataFrame(coverage), out / "ddr_gene_set_coverage.csv")
     if not scored:
-        raise SystemExit("no gene set had enough genes present; check "
-                         "--gene-id-map and var_names")
+        bail("no gene set had enough genes present; check "
+                         "--gene-id-map and var_names", [out / n for n in OUTPUTS])
 
     obs = adata.obs
     infected = obs[cols["condition"]].astype(str).str.contains(
@@ -232,4 +235,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

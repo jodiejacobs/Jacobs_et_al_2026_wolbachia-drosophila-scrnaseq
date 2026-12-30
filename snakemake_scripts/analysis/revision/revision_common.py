@@ -176,6 +176,73 @@ def column_sums(mat, cols):
     return np.asarray(mat[:, cols].sum(axis=1)).ravel()
 
 
+def bail(reason, outputs, log_=None):
+    """Write each declared output as a placeholder, then exit 0.
+
+    An analysis that cannot run on the data in hand is a finding, not a
+    pipeline failure. Exiting non-zero stops Snakemake and every job behind
+    it, and leaves the declared outputs missing, so the workflow cannot even
+    get past this rule on a later run. Instead each output is written
+    carrying the reason, loudly enough that it is not mistaken for a result.
+    """
+    from pathlib import Path
+    msg = str(reason)
+    (log_ or log).error("NOT COMPUTED: %s", msg)
+    for p in outputs:
+        p = Path(p)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.suffix.lower() == ".pdf":
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            import textwrap
+            fig = plt.figure(figsize=(7, 3))
+            fig.text(0.5, 0.5, "NOT COMPUTED\n\n" + "\n".join(textwrap.wrap(msg, 70)),
+                     ha="center", va="center", fontsize=9)
+            fig.savefig(p)
+            plt.close(fig)
+        else:
+            pd.DataFrame([{"status": "not computed", "reason": msg}]).to_csv(p, index=False)
+        (log_ or log).error("  wrote placeholder %s", p)
+    sys.exit(0)
+
+
+def _argv_opt(flag, default=None):
+    """Read an option from sys.argv without re-declaring the parser."""
+    for form in (flag, flag.replace("-", "_")):
+        if form in sys.argv:
+            i = sys.argv.index(form)
+            if i + 1 < len(sys.argv):
+                return sys.argv[i + 1]
+        for a in sys.argv:
+            if a.startswith(form + "="):
+                return a.split("=", 1)[1]
+    return default
+
+
+def guard(main_fn, output_names):
+    """Run main, and on any unhandled error write the outputs and exit 0.
+
+    Snakemake treats a non-zero exit as a failed job and stops the workflow,
+    taking every independent job with it. A revision analysis that cannot run
+    should not do that: it should say so in its own outputs and let the rest
+    of the pipeline finish. bail() already covers the conditions we predicted;
+    this covers the ones we did not.
+    """
+    from pathlib import Path
+    try:
+        main_fn()
+    except SystemExit:
+        raise                      # bail() and argparse already decided the code
+    except BaseException as exc:   # noqa: BLE001 - deliberate catch-all
+        log.exception("unhandled error in %s", sys.argv[0])
+        out = Path(_argv_opt("--output-dir", "."))
+        fmt = {"stat": _argv_opt("--statistic", "stat"),
+               "mito": _argv_opt("--mito", "mito")}
+        names = [n.format(**fmt) if "{" in n else n for n in output_names]
+        bail(f"{type(exc).__name__}: {exc}", [out / n for n in names])
+
+
 def write_table(df: pd.DataFrame, path, **kwargs) -> None:
     df.to_csv(path, index=kwargs.pop("index", False), **kwargs)
     log.info("wrote %s (%d rows)", path, len(df))

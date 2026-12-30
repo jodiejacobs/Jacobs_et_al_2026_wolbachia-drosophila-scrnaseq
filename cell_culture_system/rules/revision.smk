@@ -36,6 +36,13 @@ ANNOTATED_H5AD = config.get(
     "revision_annotated_h5ad",
     "results/integrated/integrated_by_cellcycle.h5ad",
 )
+# Reference + query object. ANNOTATED_H5AD holds query cells only, so the
+# uninfected JW18DOX-Ctrl control is absent from it: any rule that needs an
+# uninfected baseline must read this one instead.
+ANNOTATED_WITH_REF = config.get(
+    "revision_annotated_with_reference_h5ad",
+    ANNOTATED_H5AD.replace(".h5ad", "_combined.h5ad"),
+)
 # Titer recomputation reads wolbachia_16S_counts and host_rRNA_counts, which
 # snakemake_scripts/filtering/titer.py writes per sample and integration
 # carries through in obs, so the annotated object is enough. Point
@@ -56,7 +63,7 @@ rule revision_titer_summary:
     Answers Reviewer 3 major 1 and Reviewer 1 major 3.
     """
     input:
-        h5ad = RAW_COUNTS_H5AD
+        h5ad = ANNOTATED_WITH_REF
     output:
         per_sample    = f"{REVISION_DIR}/titer_summary/titer_summary_per_sample.csv",
         per_condition = f"{REVISION_DIR}/titer_summary/titer_summary_per_condition.csv",
@@ -139,7 +146,9 @@ rule revision_titer_vs_genomic:
         plot    = f"{REVISION_DIR}/titer_vs_genomic/titer_vs_genomic.pdf"
     params:
         script = f"{REVISION_SCRIPTS}/titer_vs_genomic.py",
-        outdir = f"{REVISION_DIR}/titer_vs_genomic"
+        outdir = f"{REVISION_DIR}/titer_vs_genomic",
+        scale  = config.get("genomic_titer_scale", "proportion"),
+        target = config.get("titer_mode", "ratio")
     log:
         "logs/revision/titer_vs_genomic.log"
     threads: 1
@@ -156,6 +165,8 @@ rule revision_titer_vs_genomic:
         python {params.script} \
             --summary {input.summary} \
             --genomic {input.genomic} \
+            --genomic-scale {params.scale} \
+            --target-scale {params.target} \
             --output-dir {params.outdir} --verbose
         """
 
@@ -196,7 +207,7 @@ rule revision_within_platform_titer:
 rule revision_d1_mock_baseline:
     """Re-run Day 1 against the mock shell-vial control (Reviewer 2)."""
     input:
-        h5ad = ANNOTATED_H5AD
+        h5ad = ANNOTATED_WITH_REF
     output:
         composition = f"{REVISION_DIR}/d1_mock_baseline/d1_cluster_composition.csv",
         survival    = f"{REVISION_DIR}/d1_mock_baseline/d1_marker_survival.csv",
@@ -304,7 +315,7 @@ rule revision_composition_table:
 rule revision_culture_drift:
     """Pilot vs post-thaw drift in the untreated control lines (Reviewer 1 major 1)."""
     input:
-        h5ad = ANNOTATED_H5AD
+        h5ad = ANNOTATED_WITH_REF
     output:
         summary = f"{REVISION_DIR}/drift/culture_drift_summary.csv"
     params:

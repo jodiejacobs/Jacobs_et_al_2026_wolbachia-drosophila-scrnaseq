@@ -35,10 +35,13 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy import stats
 
-from revision_common import log, resolve_many, setup_logging, write_table
+from revision_common import guard, log, resolve_many, setup_logging, write_table
 
 MIN_N_FOR_TEST = 4
 
+
+
+OUTPUTS = ["library_level_values.csv", "library_level_tests.csv"]
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
@@ -197,4 +200,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    guard(main, OUTPUTS)

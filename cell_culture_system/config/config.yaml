@@ -233,10 +233,21 @@ revision_raw_counts_h5ad: ""
 # Clustered, cell-cycle-annotated object for all cell-state analyses.
 revision_annotated_h5ad: "results/integrated/integrated_by_cellcycle.h5ad"
 
+# Reference + query object from project_to_cell_cycle. The file above holds
+# query cells only, so the uninfected JW18DOX-Ctrl control is missing from
+# it; rules needing an uninfected baseline read this one.
+revision_annotated_with_reference_h5ad: "results/integrated/integrated_by_cellcycle_combined.h5ad"
+
 # Tn5 genomic titer, one row per library.
 # Required columns: condition, replicate, genomic_titer
 # Optional: platform, timepoint
 genomic_titer_table: "config/genomic_titer.csv"
+
+# Unit of the genomic_titer column, converted so it sits on the same scale as
+# the rRNA titer above. "proportion" = wMel/(wMel+host), used as is;
+# "ratio" = wMel/host, mapped by r/(1+r); "percent" = proportion x 100.
+# The run fails loudly if the declared unit puts the values outside [0, 1].
+genomic_titer_scale: "proportion"
 
 # Optional: newline-separated gene list for library-level pseudobulk tests
 # (e.g. the wave-defining genes fz, aos, ovo, LysX).
