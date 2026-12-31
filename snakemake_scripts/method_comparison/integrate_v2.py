@@ -127,7 +127,8 @@ def add_metadata(adata, batch_key):
 # Preprocessing
 # ─────────────────────────────────────────────────────────────────────────────
 
-def preprocess(adata, min_genes, min_cells, n_pcs, n_top_genes=2000):
+def preprocess(adata, min_genes, min_cells, n_pcs, n_top_genes=2000,
+               mask_cell_cycle=True):
     # Remove bacterial / rRNA genes
     bacteria_mask = (
         adata.var_names.str.startswith("GQX67") |
@@ -205,9 +206,19 @@ def preprocess(adata, min_genes, min_cells, n_pcs, n_top_genes=2000):
         subset=False,
     )
 
-    # Mask out mt / ribo / cell_cycle genes from the HVG set.
-    # They are preserved in adata.var for QC and DE but will NOT drive PCA/clustering.
-    excluded = adata.var["mt"] | adata.var["ribo"] | adata.var["cell_cycle"]
+    # Mask out mt / ribo genes, and cell-cycle genes unless they are the
+    # point of the analysis. Masking cell-cycle genes keeps proliferation
+    # from dominating clustering when the question is infection state. But
+    # the uninfected integration exists to BUILD the cell-cycle reference,
+    # and removing those genes there leaves nothing for Leiden to separate
+    # on, which collapses a homogeneous cell line to a single cluster and
+    # leaves any downstream pseudotime fitting a matrix with no cell-cycle
+    # genes in it.
+    excluded = adata.var["mt"] | adata.var["ribo"]
+    if mask_cell_cycle:
+        excluded = excluded | adata.var["cell_cycle"]
+    else:
+        print("  keeping cell-cycle genes in the HVG set (mask_cell_cycle=False)")
     n_masked = (adata.var["highly_variable"] & excluded).sum()
     adata.var.loc[excluded, "highly_variable"] = False
     print(f"  HVGs before exclusion: {(~excluded & adata.var['highly_variable']).sum() + n_masked}")
@@ -379,6 +390,7 @@ def cluster_all(
     optimize_resolution=True,
     resolutions=None,
     leiden_resolution=0.5,
+    mask_cell_cycle=True,
 ):
     """
     Cluster all cells together after correcting for method only.
@@ -402,7 +414,8 @@ def cluster_all(
     print("\nMethod breakdown:")
     print(adata.obs["method"].value_counts().to_string())
 
-    adata = preprocess(adata, min_genes, min_cells, n_pcs)
+    adata = preprocess(adata, min_genes, min_cells, n_pcs,
+                       mask_cell_cycle=mask_cell_cycle)
     print(f"\nAfter preprocessing: {adata.n_obs} cells, {adata.n_vars} genes")
 
     # Pre-correction UMAP (QC)
@@ -815,6 +828,7 @@ def integrate(
     optimize_resolution=True,
     resolutions=None,
     leiden_resolution=0.5,
+    mask_cell_cycle=True,
 ):
     os.makedirs(fig_dir, exist_ok=True)
     sc.settings.figdir = fig_dir
@@ -872,6 +886,7 @@ def integrate(
         optimize_resolution=optimize_resolution,
         resolutions=resolutions,
         leiden_resolution=leiden_resolution,
+        mask_cell_cycle=mask_cell_cycle,
     )
 
     # ── Condition enrichment ──────────────────────────────────────────────────
@@ -921,6 +936,11 @@ def main():
     parser.add_argument("--n_pcs",      type=int, default=30)
     parser.add_argument("--resolution", type=float, default=0.5,
                         help="Fixed Leiden resolution (ignored if --optimize_resolution)")
+    parser.add_argument("--keep_cell_cycle_genes", dest="mask_cell_cycle",
+                        action="store_false", default=True,
+                        help="let cell-cycle genes into the HVG set, so PCA, "
+                             "clustering and any pseudotime can see them. Use "
+                             "for the uninfected cell-cycle reference.")
     parser.add_argument("--optimize_resolution", action="store_true", default=True)
     parser.add_argument("--no_optimize_resolution", dest="optimize_resolution",
                         action="store_false")
@@ -941,6 +961,7 @@ def main():
         optimize_resolution=args.optimize_resolution,
         resolutions=args.resolutions,
         leiden_resolution=args.resolution,
+        mask_cell_cycle=args.mask_cell_cycle,
     )
 
 

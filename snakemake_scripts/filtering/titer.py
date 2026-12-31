@@ -141,6 +141,22 @@ def calculate_wolbachia_titer(adata, host_rRNA_genes=None, mode="ratio"):
     adata.obs['wolbachia_titer_mode'] = mode
     adata.obs['wolbachia_16S_counts'] = wMel_total
     adata.obs['host_rRNA_counts'] = host_total
+
+    # log10 of the titer, for plotting and for any analysis of early
+    # infection: on a linear scale the first days sit in a thin band against
+    # zero while late timepoints set the range, so the rise that matters is
+    # invisible. Kept as a second column rather than replacing the titer,
+    # because every downstream infection test is `wolbachia_titer > 0`, which
+    # a log would silently invert for every value below 1.
+    # Cells with no wMel 16S have no logarithm: left as NaN so they are
+    # dropped from summaries rather than piling up at an arbitrary floor.
+    # Their detection limit is recorded instead: with zero counts the true
+    # titer is only known to be below 1/host_rRNA.
+    with np.errstate(divide='ignore', invalid='ignore'):
+        adata.obs['log10_wolbachia_titer'] = np.where(
+            titer > 0, np.log10(np.where(titer > 0, titer, 1.0)), np.nan)
+        adata.obs['titer_detection_limit'] = np.where(
+            host_total > 0, 1.0 / np.where(host_total > 0, host_total, 1.0), np.nan)
     finite = titer[np.isfinite(titer)]
     print(f"  Mode: {mode} ("
           f"{'unbounded wMel 16S / host rRNA' if mode == 'ratio' else 'bounded [0, 1]'})")
@@ -153,4 +169,13 @@ def calculate_wolbachia_titer(adata, host_rRNA_genes=None, mode="ratio"):
           f"({100 * n_empty / adata.n_obs:.2f}%)")
     print(f"  Cells with wMel but no host rRNA (titer NaN): {n_undefined} "
           f"({100 * n_undefined / adata.n_obs:.2f}%)")
+    lg = adata.obs['log10_wolbachia_titer'].to_numpy(float)
+    lg = lg[np.isfinite(lg)]
+    if lg.size:
+        print(f"  log10 titer over the {lg.size} cells with any wMel 16S: "
+              f"{np.min(lg):.2f} to {np.max(lg):.2f} (median {np.median(lg):.2f})")
+    dl = adata.obs['titer_detection_limit'].to_numpy(float)
+    dl = dl[np.isfinite(dl)]
+    if dl.size:
+        print(f"  median detection limit (1 count / host rRNA): {np.median(dl):.2e}")
     return adata

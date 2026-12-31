@@ -19,6 +19,7 @@ REVISION_TARGETS = [
     f"{REVISION_DIR}/replicate_stats/library_level_tests.csv",
     f"{REVISION_DIR}/composition/cluster_dominance.csv",
     f"{REVISION_DIR}/ddr/ddr_library_level_tests.csv",
+    f"{REVISION_DIR}/cell_cycle/phase_by_library.csv",
 ]
 
 # titer_vs_genomic and culture_drift need inputs the pipeline does not
@@ -394,4 +395,48 @@ rule revision_ddr_dynamics:
             --tradeseq {params.tradeseq} \
             {params.gene_sets_flag} \
             --verbose
+        """
+
+
+rule revision_cell_cycle_markers:
+    """Marker-based cell cycle, and how infection changes it.
+
+    Replaces the Cyclum axis for this question: Cyclum ran on a matrix that
+    integrate_v2.py had stripped of every cell-cycle gene, so its pseudotime
+    was not cell cycle. The marker scores are computed before that subset.
+    Reads the reference + query object, because the uninfected baseline is
+    absent from the query-only one.
+    """
+    input:
+        h5ad = ANNOTATED_WITH_REF
+    output:
+        by_library  = f"{REVISION_DIR}/cell_cycle/phase_by_library.csv",
+        contrast    = f"{REVISION_DIR}/cell_cycle/phase_infected_vs_uninfected.csv",
+        vs_titer    = f"{REVISION_DIR}/cell_cycle/score_vs_titer_by_library.csv",
+        ddr         = f"{REVISION_DIR}/cell_cycle/ddr_by_phase.csv",
+        confounds   = f"{REVISION_DIR}/cell_cycle/cell_cycle_confounds.csv",
+        plot        = f"{REVISION_DIR}/cell_cycle/cell_cycle_markers.pdf"
+    params:
+        script     = f"{REVISION_SCRIPTS}/cell_cycle_markers.py",
+        outdir     = f"{REVISION_DIR}/cell_cycle",
+        uninfected = config.get("uninfected_control_condition", "JW18DOX-Ctrl"),
+        platform   = config.get("revision_platform", "pipseq")
+    log:
+        "logs/revision/cell_cycle_markers.log"
+    threads: 4
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        slurm_time      = config.get("revision_time", "2:00:00")
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --uninfected {params.uninfected} \
+            --platform {params.platform} --verbose
         """

@@ -17,14 +17,22 @@ filter_script: "../snakemake_scripts/filtering/kallisto_bustools_qcfilter_adata_
 # curve. The previous behaviour was a fixed 100-UMI floor for every library,
 # which kept a tail of near-empty barcodes in the shallower ones and biased
 # the Wolbachia titer, whose numerator is sparse. Set "fixed" to restore it.
+# Cell-cycle genes in the HVG set used for PCA, clustering and UMAP.
+# false keeps them in, so the cell cycle can shape the embedding; this is the
+# right setting when the cell cycle is part of the finding. true masks them,
+# which was integrate_v2.py's hard-coded behaviour and the reason the
+# uninfected cells collapsed to one cluster.
+mask_cell_cycle_genes: false
+
 cell_call: "inflection"
 cell_call_cutoff: 100
 
-# Titer definition. "ratio" is wMel 16S / host rRNA: unbounded above, and the
-# same quantity as the Tn5 genomic titer, so the two are directly comparable.
-# "proportion" is wMel 16S / (wMel 16S + host rRNA), bounded [0, 1], which
-# compresses differences at high bacterial load.
-titer_mode: "ratio" # Changes to remove biomart dependancy on 3/25/26
+# Titer definition. "proportion" is wMel 16S / (wMel 16S + host rRNA),
+# bounded [0, 1]. "ratio" is wMel 16S / host rRNA, unbounded above, which
+# does not compress differences at high bacterial load.
+# This value also sets the scale the Tn5 genomic titer is compared on, so the
+# two always match: see genomic_titer_scale below.
+titer_mode: "ratio"
 cell_cycle_script: "../snakemake_scripts/analysis/cyclum_cell_cycle.py"
 cyclum_analysis_script: "../snakemake_scripts/analysis/cyclum_cellcycle_analysis.py"
 transcripts_to_genes: "../reference/KB_Drosophila_melanogaster_wMel_combined_16S/transcripts_to_genes.txt"

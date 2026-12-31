@@ -88,6 +88,12 @@ def hms_to_minutes(time_str):
 ##################################################################
 include: "rules/revision.smk"
 
+# Cell-cycle genes in the HVG set. False (the default) lets them drive PCA,
+# clustering and UMAP, which is what you want when the cell cycle is itself
+# a finding. True reverts to masking them, which keeps proliferation from
+# shaping clusters when the question is infection state alone.
+CC_FLAG = "" if config.get("mask_cell_cycle_genes", False) else "--keep_cell_cycle_genes"
+
 # Main rule that defines the final output
 rule all:
     default_target: True
@@ -699,6 +705,7 @@ rule integrate_uninfected:
     output:
         integrated = "results/integrated/integrated_uninfected.h5ad",
     params:
+        cc_flag      = CC_FLAG,
         script       = config["integrate_script"],
         sample       = "JW18DOX-Ctrl",
         fig_dir      = "results/integrated/figures_uninfected",
@@ -725,6 +732,7 @@ rule integrate_uninfected:
         python {params.script} \
             --files {input.files} \
             --sample {params.sample} \
+            {params.cc_flag} \
             --batch_key batch \
             --min_cells 3 \
             --min_genes 200 \
@@ -742,6 +750,7 @@ rule integrate:
     output:
         integrated = "results/integrated/integrated.h5ad"
     params:
+        cc_flag      = CC_FLAG,
         script        = config["integrate_script"],
         sample        = "wolbachia_infection",
         fig_dir       = "results/integrated/figures",
@@ -769,6 +778,7 @@ rule integrate:
         python {params.script} \
             --files {input.files} \
             --sample {params.sample} \
+            {params.cc_flag} \
             --batch_key batch \
             --min_cells 3 \
             --min_genes 700 \

@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Marker-based cell cycle: recover it in uninfected cells, then test how
+infection changes it.
+
+Replaces the Cyclum axis for this question. Cyclum was run on adata.X, which
+integrate_v2.py builds after removing every cell-cycle gene from the HVG set,
+so its pseudotime could not have been cell cycle. The marker scores written by
+sc.tl.score_genes_cell_cycle are computed on the full normalised matrix before
+that subset, so they are unaffected and are the sounder readout here: the gene
+lists are stated, the scores are supervised, and the result does not depend on
+an unsupervised model finding a circle in a homogeneous cell line.
+
+Everything is tested at library level, not cell level. Cells within a library
+are not independent, which is the pseudoreplication Reviewer 1 raised.
+
+Reports:
+  - phase composition per library, and per condition
+  - infected vs uninfected phase fractions, tested across libraries
+  - S and G2M score against log10 titer, one Spearman per library, then a
+    one-sample test of those rho values against zero
+  - DDR gene set scores by phase, which is where the imaging evidence connects
+  - a confound panel: phase against sequencing depth and doublet rate, because
+    G2/M cells carry roughly twice the RNA of G1 cells and so are the cells
+    most at risk from both a UMI floor and a doublet caller
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import scanpy as sc
+from scipy import stats
+
+from revision_common import (
+    guard,
+    bail,
+    log,
+    resolve_many,
+    setup_logging,
+    write_table,
+)
+from ddr_gene_dynamics import DEFAULT_GENE_SETS
+
+OUTPUTS = [
+    "phase_by_library.csv",
+    "phase_infected_vs_uninfected.csv",
+    "score_vs_titer_by_library.csv",
+    "ddr_by_phase.csv",
+    "cell_cycle_confounds.csv",
+    "cell_cycle_markers.pdf",
+]
+
+PHASES = ["G1", "S", "G2M"]
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--input", required=True,
+                   help="annotated object carrying phase / S_score / G2M_score")
+    p.add_argument("--output-dir", required=True)
+    p.add_argument("--uninfected", default="JW18DOX-Ctrl",
+                   help="condition treated as the uninfected baseline")
+    p.add_argument("--platform", default="pipseq",
+                   help="restrict to one platform; 'all' to pool")
+    p.add_argument("--min-cells", type=int, default=50,
+                   help="libraries with fewer cells are dropped")
+    for k in ("condition", "platform", "replicate", "phase", "titer", "timepoint"):
+        p.add_argument(f"--{k}-col", default=None)
+    p.add_argument("--verbose", action="store_true")
+    return p.parse_args()
+
+
+def library_key(obs, cols):
+    rep = obs[cols["replicate"]].astype(str) if "replicate" in cols else "1"
+    return obs[cols["condition"]].astype(str) + "|" + rep
+
+
+def phase_fractions(obs, cols):
+    """One row per library: the share of its cells in each phase."""
+    rows = []
+    for lib, g in obs.groupby("_library", observed=True):
+        n = len(g)
+        counts = g[cols["phase"]].astype(str).str.upper().value_counts()
+        row = {"library": lib,
+               "condition": g[cols["condition"]].astype(str).iloc[0],
+               "n_cells": n}
+        if "timepoint" in cols:
+            row["timepoint"] = g[cols["timepoint"]].iloc[0]
+        for ph in PHASES:
+            row[f"frac_{ph}"] = float(counts.get(ph, 0)) / n
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def main():
+    args = parse_args()
+    setup_logging(args.verbose)
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    adata = ad.read_h5ad(args.input)
+    cols = resolve_many(
+        adata, ["condition", "platform", "replicate", "phase", "titer", "timepoint"],
+        {k: getattr(args, f"{k}_col") for k in
+         ("condition", "platform", "replicate", "phase", "titer", "timepoint")},
+        optional=("timepoint", "replicate"),
+    )
+    log.info("obs columns: %s", cols)
+
+    if args.platform.lower() != "all" and "platform" in cols:
+        keep = adata.obs[cols["platform"]].astype(str).str.contains(
+            args.platform, case=False)
+        adata = adata[keep].copy()
+        log.info("restricted to %s: %d cells", args.platform, adata.n_obs)
+
+    have = [c for c in ("S_score", "G2M_score") if c in adata.obs]
+    if cols.get("phase") is None or not have:
+        bail("no marker-based cell cycle in this object: need a phase column "
+             f"and S_score / G2M_score. Present: {sorted(adata.obs.columns)}",
+             [out / n for n in OUTPUTS])
+
+    adata.obs["_library"] = library_key(adata.obs, cols)
+    sizes = adata.obs["_library"].value_counts()
+    small = sizes[sizes < args.min_cells].index.tolist()
+    if small:
+        log.warning("dropping %d libraries under %d cells: %s",
+                    len(small), args.min_cells, small)
+        adata = adata[~adata.obs["_library"].isin(small)].copy()
+
+    obs = adata.obs
+    phase_vals = sorted(obs[cols["phase"]].astype(str).str.upper().unique())
+    log.info("phase values present: %s", phase_vals)
+    log.info("phase distribution overall: %s",
+             obs[cols["phase"]].astype(str).str.upper().value_counts().to_dict())
+
+    # ── 1. phase composition per library ─────────────────────────────────────
+    per_lib = phase_fractions(obs, cols)
+    write_table(per_lib, out / "phase_by_library.csv")
+    if per_lib.empty:
+        bail("no library had enough cells", [out / n for n in OUTPUTS])
+
+    # ── 2. infected vs uninfected, tested across libraries ───────────────────
+    un = per_lib[per_lib.condition == args.uninfected]
+    inf = per_lib[per_lib.condition != args.uninfected]
+    rows = []
+    for ph in PHASES:
+        col = f"frac_{ph}"
+        a, b = un[col].to_numpy(float), inf[col].to_numpy(float)
+        row = {"phase": ph, "n_uninfected_libraries": len(a),
+               "n_infected_libraries": len(b),
+               "mean_uninfected": float(np.mean(a)) if len(a) else np.nan,
+               "mean_infected": float(np.mean(b)) if len(b) else np.nan}
+        row["difference"] = row["mean_infected"] - row["mean_uninfected"]
+        if len(a) >= 3 and len(b) >= 3:
+            u = stats.mannwhitneyu(a, b, alternative="two-sided")
+            row["mannwhitney_u"], row["p_value"] = float(u.statistic), float(u.pvalue)
+        else:
+            row["mannwhitney_u"] = row["p_value"] = np.nan
+            row["note"] = "too few libraries to test"
+        rows.append(row)
+    write_table(pd.DataFrame(rows), out / "phase_infected_vs_uninfected.csv")
+
+    # ── 3. cell cycle score against titer, within infected libraries ─────────
+    # One correlation per library, then ask whether those correlations are
+    # consistently away from zero. Pooling cells instead would treat every
+    # cell as an independent observation, which they are not.
+    tit = cols.get("titer")
+    rows = []
+    if tit:
+        t_all = obs[tit].astype(float)
+        lg = obs["log10_wolbachia_titer"].astype(float) \
+            if "log10_wolbachia_titer" in obs else np.log10(t_all.where(t_all > 0))
+        for lib, g in obs.groupby("_library", observed=True):
+            if g[cols["condition"]].astype(str).iloc[0] == args.uninfected:
+                continue
+            x = lg.loc[g.index].to_numpy(float)
+            ok = np.isfinite(x)
+            if ok.sum() < 30:
+                continue
+            for score in have:
+                y = g[score].to_numpy(float)[ok]
+                rho, p = stats.spearmanr(x[ok], y)
+                rows.append({"library": lib, "score": score,
+                             "n_cells_with_titer": int(ok.sum()),
+                             "spearman_rho": float(rho), "p_value": float(p)})
+    df_rho = pd.DataFrame(rows)
+    if not df_rho.empty:
+        summary = []
+        for score, g in df_rho.groupby("score"):
+            r = g.spearman_rho.to_numpy(float)
+            r = r[np.isfinite(r)]
+            row = {"library": "ALL", "score": score, "n_cells_with_titer": len(r),
+                   "spearman_rho": float(np.median(r)), "p_value": np.nan}
+            if len(r) >= 5 and not np.allclose(r, 0):
+                w = stats.wilcoxon(r)
+                row["p_value"] = float(w.pvalue)
+            row["note"] = "median of the per-library rho, Wilcoxon against zero"
+            summary.append(row)
+        df_rho = pd.concat([df_rho, pd.DataFrame(summary)], ignore_index=True)
+    write_table(df_rho, out / "score_vs_titer_by_library.csv")
+
+    # ── 4. DDR gene sets by phase ────────────────────────────────────────────
+    rows = []
+    src = adata.raw.to_adata() if adata.raw is not None else adata
+    for name, genes in DEFAULT_GENE_SETS.items():
+        present = [g for g in genes if g in src.var_names]
+        if len(present) < 3:
+            rows.append({"gene_set": name, "n_genes_present": len(present),
+                         "note": "too few genes present to score"})
+            continue
+        tmp = src.copy()
+        sc.tl.score_genes(tmp, present, score_name="_s")
+        d = pd.DataFrame({"score": tmp.obs["_s"].to_numpy(float),
+                          "phase": obs[cols["phase"]].astype(str).str.upper().to_numpy(),
+                          "condition": obs[cols["condition"]].astype(str).to_numpy(),
+                          "library": obs["_library"].to_numpy()})
+        for (ph, cond), g in d.groupby(["phase", "condition"], observed=True):
+            rows.append({"gene_set": name, "n_genes_present": len(present),
+                         "phase": ph, "condition": cond, "n_cells": len(g),
+                         "mean_score": float(g.score.mean()),
+                         "median_score": float(g.score.median())})
+    write_table(pd.DataFrame(rows), out / "ddr_by_phase.csv")
+
+    # ── 5. confounds: depth and doublets against phase ───────────────────────
+    # G2/M cells hold about twice the RNA of G1 cells, so a UMI floor and a
+    # doublet caller both act on them first. If the G2/M share tracks either,
+    # the cell cycle result is about filtering, not biology.
+    rows = []
+    depth = "n_counts" if "n_counts" in obs else ("total_counts" if "total_counts" in obs else None)
+    for ph, g in obs.groupby(obs[cols["phase"]].astype(str).str.upper(), observed=True):
+        row = {"phase": ph, "n_cells": len(g)}
+        if depth:
+            row["median_depth"] = float(np.median(g[depth].astype(float)))
+        if "predicted_doublet" in obs:
+            row["doublet_rate"] = float(np.mean(g["predicted_doublet"].astype(bool)))
+        rows.append(row)
+    conf = pd.DataFrame(rows)
+    if depth and len(conf) > 1 and "median_depth" in conf:
+        g1 = conf.loc[conf.phase == "G1", "median_depth"]
+        g2 = conf.loc[conf.phase == "G2M", "median_depth"]
+        if len(g1) and len(g2):
+            log.info("median depth G2M / G1 = %.2f (about 2 is the expected "
+                     "RNA content difference, not a defect)",
+                     float(g2.iloc[0]) / max(float(g1.iloc[0]), 1))
+    # does the G2/M share track depth across libraries?
+    if depth:
+        per_lib_depth = obs.groupby("_library", observed=True)[depth].median()
+        m = per_lib.set_index("library").join(per_lib_depth.rename("median_depth"))
+        if len(m) >= 5:
+            rho, p = stats.spearmanr(m["median_depth"], m["frac_G2M"])
+            conf = pd.concat([conf, pd.DataFrame([{
+                "phase": "ACROSS_LIBRARIES", "n_cells": len(m),
+                "spearman_depth_vs_fracG2M": float(rho), "p_value": float(p),
+                "note": "a strong positive rho means the G2/M share follows "
+                        "sequencing depth, not infection"}])], ignore_index=True)
+    write_table(conf, out / "cell_cycle_confounds.csv")
+
+    # ── figure ───────────────────────────────────────────────────────────────
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.8), layout="constrained")
+    order = sorted(per_lib.condition.unique())
+    x = np.arange(len(order))
+    bottom = np.zeros(len(order))
+    for ph, c in zip(PHASES, ("#4E9B57", "#E0A458", "#1B5E20")):
+        v = [per_lib.loc[per_lib.condition == o, f"frac_{ph}"].mean() for o in order]
+        axes[0].bar(x, v, bottom=bottom, label=ph, color=c,
+                    edgecolor="#222222", linewidth=0.6)
+        bottom += np.asarray(v, float)
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(order, rotation=45, ha="right", fontsize=7)
+    axes[0].set_ylabel("Fraction of cells"); axes[0].set_title("Phase by condition")
+    axes[0].legend(frameon=False, fontsize=7)
+
+    if not df_rho.empty:
+        d = df_rho[df_rho.library != "ALL"]
+        for i, score in enumerate(sorted(d.score.unique())):
+            v = d.loc[d.score == score, "spearman_rho"].to_numpy(float)
+            axes[1].scatter(np.full(len(v), i) + np.random.uniform(-.08, .08, len(v)),
+                            v, s=20, facecolor="white", edgecolor="#222222")
+            axes[1].hlines(np.median(v), i - .2, i + .2, color="#1B5E20", linewidth=2)
+        axes[1].axhline(0, color="#999999", linewidth=0.8)
+        axes[1].set_xticks(range(len(sorted(d.score.unique()))))
+        axes[1].set_xticklabels(sorted(d.score.unique()), fontsize=8)
+        axes[1].set_ylabel("Spearman rho vs log10 titer")
+    axes[1].set_title("Cell cycle score against titer\n(one point per library)")
+
+    if depth:
+        m = per_lib.set_index("library").join(
+            obs.groupby("_library", observed=True)[depth].median().rename("median_depth"))
+        axes[2].scatter(m["median_depth"], m["frac_G2M"], s=22,
+                        facecolor="white", edgecolor="#222222")
+        axes[2].set_xlabel("Median UMIs per cell"); axes[2].set_ylabel("G2/M fraction")
+    axes[2].set_title("Confound check")
+    fig.savefig(out / "cell_cycle_markers.pdf")
+    plt.close(fig)
+    log.info("wrote %s", out / "cell_cycle_markers.pdf")
+
+
+if __name__ == "__main__":
+    guard(main, OUTPUTS)

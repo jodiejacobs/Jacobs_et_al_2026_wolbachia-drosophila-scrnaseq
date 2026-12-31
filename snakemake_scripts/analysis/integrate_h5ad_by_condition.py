@@ -51,7 +51,14 @@ def integrate(files, out_path, fig_dir, sample, batch_key, min_cells, min_genes,
 
     # Add log1P_wolbachia_titer if wolbachia_titer exists
     if 'wolbachia_titer' in combined.obs.columns:
-        combined.obs['log1p_wolbachia_titer'] = np.log1p(combined.obs['wolbachia_titer'].astype(float))
+        t = combined.obs['wolbachia_titer'].astype(float).to_numpy()
+        # log10, not log1p: for a ratio, log1p(x) ~= x below about 0.1, so it
+        # leaves the early timepoints compressed, which is the range of
+        # interest. Carried over from the filter step when already present.
+        if 'log10_wolbachia_titer' not in combined.obs.columns:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                combined.obs['log10_wolbachia_titer'] = np.where(
+                    t > 0, np.log10(np.where(t > 0, t, 1.0)), np.nan)
 
     # Basic preprocessing
     print("Performing basic preprocessing...")
@@ -105,7 +112,8 @@ def integrate(files, out_path, fig_dir, sample, batch_key, min_cells, min_genes,
             titer_vmax = 1.0
         sc.pl.umap(combined, color='wolbachia_titer', vmin=0.0, vmax=titer_vmax,
                    save=f'_{sample}_bbknn_titer.pdf')
-        sc.pl.umap(combined, color='log1p_wolbachia_titer', save=f'_{sample}_log1p_bbknn_titer.pdf')
+        sc.pl.umap(combined, color='log10_wolbachia_titer',
+                   save=f'_{sample}_log10_bbknn_titer.pdf')
         
         # Create a violin plot of titer by batch
         sc.pl.violin(combined, 'wolbachia_titer', groupby=batch_key, save=f'_{sample}_wolbachia_titer_by_rep.pdf')
