@@ -192,6 +192,7 @@ rule all:
                plat=CELL_CYCLE_PLATFORMS),
         *expand("results/revision/cyclum/{plat}/cc_transfer_qc.csv",
                plat=CELL_CYCLE_PLATFORMS),
+        "results/revision/gene_sets/gene_selection_summary.csv",
         *REVISION_TARGETS,
 
 
@@ -864,6 +865,60 @@ rule cell_cycle_analysis_uninfected:
             --output {output.annotated_h5ad}
         
         """
+
+rule select_cell_cycle_genes:
+    """Choose S and G2/M sets from the GO candidate pool, using the reference.
+
+    The binding constraint on every cell-cycle method here has been the gene
+    sets: 16-17/24 S and 10/17 G2/M detected. Candidates carry no phase from
+    GO, because GO's branches disagree about CycA, CycB and PCNA; each gene is
+    assigned to the phase it tracks in the anchored reference, and kept only
+    if it separates the phases. Selection uses the main platform alone, so the
+    other kit stays an independent test of the result.
+    """
+    input:
+        reference  = expand("results/integrated/integrated_uninfected_{plat}_with_cellcycle_anchored.h5ad",
+                            plat=[MAIN_PLATFORM]),
+        candidates = "config/gene_lists/cell_cycle_candidates_FBgn.txt",
+    output:
+        s_set   = "results/revision/gene_sets/cell_cycle_S_selected.txt",
+        g2m_set = "results/revision/gene_sets/cell_cycle_G2M_selected.txt",
+        report  = "results/revision/gene_sets/gene_selection_report.csv",
+        summary = "results/revision/gene_sets/gene_selection_summary.csv",
+        plot    = "results/revision/gene_sets/cell_cycle_gene_selection.pdf",
+    params:
+        script = "../snakemake_scripts/analysis/revision/select_cell_cycle_genes.py",
+        outdir = "results/revision/gene_sets",
+        mindet = config.get("cc_gene_min_detection", 0.05),
+        maxfdr = config.get("cc_gene_max_fdr", 0.01),
+        minfc  = config.get("cc_gene_min_log2fc", 0.25),
+        cap    = config.get("cc_gene_max_per_phase", 120),
+    log:
+        "logs/revision/select_cell_cycle_genes.log"
+    threads: 4
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        runtime         = 60
+    shell:
+        """
+        exec > {log} 2>&1
+        set +u
+        source {CONDA_BASE}/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+        set -u
+
+        python {params.script} \
+            --reference {input.reference} \
+            --candidates {input.candidates} \
+            --output-dir {params.outdir} \
+            --min-detection {params.mindet} \
+            --max-fdr {params.maxfdr} \
+            --min-log2fc {params.minfc} \
+            --max-per-phase {params.cap} \
+            --verbose
+        """
+
 
 rule transfer_cell_cycle_labels:
     """Carry the anchored phases from the reference onto the query cells.
