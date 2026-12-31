@@ -46,6 +46,8 @@ from pathlib import Path
 import anndata as ad
 import numpy as np
 import pandas as pd
+import scanpy as sc
+from sklearn.decomposition import PCA
 from sklearn.neighbors import NearestNeighbors
 
 from revision_common import bail, guard, log, setup_logging, write_table
@@ -68,7 +70,17 @@ def parse_args():
     p.add_argument("--output", required=True, help="h5ad to write")
     p.add_argument("--output-dir", required=True, help="where the QC tables go")
     p.add_argument("--embedding", default="X_pca_harmony",
-                   help="obsm key holding the shared embedding")
+                   help="obsm key holding the shared embedding; used only "
+                        "when --cc-genes is not given")
+    p.add_argument("--cc-genes", default=None,
+                   help="file of cell-cycle gene ids, one per line. When "
+                        "given, neighbours are found in a PCA of these genes "
+                        "instead of the full embedding. The full embedding is "
+                        "dominated by infection, so infected cells sit off the "
+                        "uninfected manifold for reasons that have nothing to "
+                        "do with the cell cycle, and kNN then has no honest "
+                        "neighbour to copy from.")
+    p.add_argument("--cc-n-pcs", type=int, default=15)
     p.add_argument("--label-col", default="cc_phase",
                    help="anchored phase column on the reference cells")
     p.add_argument("--dataset-col", default="dataset")
@@ -84,6 +96,48 @@ def parse_args():
                         "rather than guessed")
     p.add_argument("--verbose", action="store_true")
     return p.parse_args()
+
+
+def build_space(adata, args):
+    """The space neighbours are measured in.
+
+    With --cc-genes, a PCA of the cell-cycle genes alone: infection moves cells
+    far in the full embedding without moving them in the cell cycle, so
+    distances there are mostly distances in infection. Restricting to the
+    marker genes makes the nearest neighbour the nearest cell-cycle neighbour,
+    which is the only thing being copied.
+    """
+    if not args.cc_genes:
+        return np.asarray(adata.obsm[args.embedding], dtype=np.float64), \
+            f"obsm[{args.embedding!r}]"
+
+    want = [g.strip() for g in Path(args.cc_genes).read_text().split()
+            if g.strip() and not g.startswith("#")]
+    src = adata.raw.to_adata() if adata.raw is not None else adata
+    present = [g for g in want if g in src.var_names]
+    log.info("cell-cycle genes: %d/%d present in the object",
+             len(present), len(want))
+    if len(present) < 5:
+        log.warning("only %d cell-cycle genes present; falling back to "
+                    "obsm[%r]", len(present), args.embedding)
+        return np.asarray(adata.obsm[args.embedding], dtype=np.float64), \
+            f"obsm[{args.embedding!r}] (too few cc genes)"
+
+    sub = src[:, present].copy()
+    # Rebuild from counts so the space does not inherit a scaling fitted on
+    # the full HVG set.
+    try:
+        if sub.X.min() >= 0 and float(np.abs(sub.X.sum(axis=1).max())) > 1e4:
+            sc.pp.normalize_total(sub, target_sum=1e4)
+        sc.pp.log1p(sub)
+    except Exception as exc:                            # noqa: BLE001
+        log.warning("could not renormalise the cc subset (%s); using it as is", exc)
+    M = sub.X.toarray() if hasattr(sub.X, "toarray") else np.asarray(sub.X)
+    M = np.nan_to_num(M.astype(np.float64))
+    M = (M - M.mean(0)) / np.where(M.std(0) > 0, M.std(0), 1.0)
+    n_pcs = int(min(args.cc_n_pcs, M.shape[1] - 1, M.shape[0] - 1))
+    Z = PCA(n_components=n_pcs, random_state=0).fit_transform(M)
+    return Z, f"PCA({n_pcs}) of {len(present)} cell-cycle genes"
 
 
 def vote(neigh_labels, n_classes):
@@ -107,7 +161,7 @@ def main():
     obs = adata.obs
     log.info("read %s: %d cells", args.input, adata.n_obs)
 
-    if args.embedding not in adata.obsm:
+    if not args.cc_genes and args.embedding not in adata.obsm:
         bail(f"no {args.embedding!r} in obsm; present: {list(adata.obsm)}. "
              f"The transfer needs the shared embedding that put reference and "
              f"query cells in one space.", outs)
@@ -119,7 +173,8 @@ def main():
              f"and project the anchored reference, so the labels ride along "
              f"on the reference cells.", outs)
 
-    X = np.asarray(adata.obsm[args.embedding], dtype=np.float64)
+    X, space = build_space(adata, args)
+    log.info("neighbour space: %s, %d dimensions", space, X.shape[1])
     is_ref = (obs[args.dataset_col].astype(str) == args.reference_value).to_numpy()
     lab = obs[args.label_col].astype(object).where(obs[args.label_col].notna())
 
@@ -200,7 +255,8 @@ def main():
     adata.obs["cc_phase_origin"] = pd.Categorical(origin)
 
     # ── 4. QC tables ─────────────────────────────────────────────────────────
-    qc = [{"metric": "leave_one_out_accuracy", "value": acc,
+    qc = [{"metric": "neighbour_space", "value": np.nan, "note": space},
+          {"metric": "leave_one_out_accuracy", "value": acc,
            "note": f"k={args.n_neighbors}; the ceiling for the query transfer"},
           {"metric": "n_reference_cells", "value": float(ref_labelled.sum()), "note": ""},
           {"metric": "n_query_cells", "value": float(n_q), "note": ""},

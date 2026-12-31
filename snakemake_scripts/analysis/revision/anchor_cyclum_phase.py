@@ -61,6 +61,7 @@ from revision_common import bail, guard, log, setup_logging, write_table
 
 OUTPUTS = [
     "cyclum_anchoring.csv",
+    "cyclum_cluster_phase_assignment.csv",
     "cyclum_phase_by_cluster.csv",
     "cyclum_phase_marker_check.csv",
     "cyclum_umap.pdf",
@@ -85,12 +86,61 @@ def parse_args():
     p.add_argument("--platform", default="", help="label for titles only")
     p.add_argument("--stage-col", default="cyclum_stage")
     p.add_argument("--cluster-col", default="leiden")
+    p.add_argument("--source", default="auto",
+                   choices=["auto", "cyclum", "cluster"],
+                   help="where the phase comes from. cyclum: rename Cyclum's "
+                        "arcs. cluster: name the Leiden clusters by their "
+                        "marker scores, for when Cyclum's arcs do not line up "
+                        "with the marker-defined states. auto (default): try "
+                        "cyclum, and fall back to cluster when no labelling "
+                        "of the arcs puts both marker peaks where they belong.")
     p.add_argument("--min-margin", type=float, default=0.01,
                    help="warn when the winning candidate beats the runner-up "
                         "by less than this; the labelling is then not "
                         "determined by the markers")
     p.add_argument("--verbose", action="store_true")
     return p.parse_args()
+
+
+def phase_from_clusters(obs, cluster_col, s_score, g2m_score):
+    """Name each Leiden cluster by its marker scores.
+
+    For when Cyclum's three arcs cut across the marker-defined states rather
+    than along them: the partition is then wrong, so no renaming of it can be
+    right, but the clusters may still be clean. Scores are z-scored across
+    clusters so the two are comparable, and a cluster elevated in neither is
+    G1, which is defined by the absence of both programmes rather than by a
+    marker set of its own.
+    """
+    cl = obs[cluster_col].astype(str).to_numpy()
+    df = (pd.DataFrame({"cluster": cl, "S": s_score, "G2M": g2m_score})
+          .groupby("cluster", observed=True).mean())
+    for c in ("S", "G2M"):
+        sd = df[c].std(ddof=0)
+        df[f"z_{c}"] = (df[c] - df[c].mean()) / (sd if sd > 0 else 1.0)
+
+    assign = {}
+    for cluster, r in df.iterrows():
+        if r.z_G2M >= r.z_S and r.z_G2M > 0:
+            assign[cluster] = "G2M"
+        elif r.z_S > 0:
+            assign[cluster] = "S"
+        else:
+            assign[cluster] = "G1"
+    df["phase"] = [assign[c] for c in df.index]
+    return np.array([assign.get(c) for c in cl], dtype=object), df.reset_index()
+
+
+def marker_peaks_ok(phase, s_score, g2m_score):
+    """True when S_score peaks in S and G2M_score peaks in G2M."""
+    d = pd.DataFrame({"p": phase, "S": s_score, "G2M": g2m_score}).dropna(subset=["p"])
+    if d.empty:
+        return False, None
+    m = d.groupby("p", observed=True).mean()
+    m = m.reindex([p for p in PHASES if p in m.index])
+    if len(m) < 3:
+        return False, m
+    return (m.S.idxmax() == "S" and m.G2M.idxmax() == "G2M"), m
 
 
 def score_labelling(mapping, stage, s_score, g2m_score):
@@ -198,11 +248,49 @@ def main():
                     "not determine the labelling here. Treat the phase names "
                     "as provisional.", margin, args.min_margin)
 
-    # ── write the anchored labels back ───────────────────────────────────────
-    cc = pd.Categorical([best_map.get(v, None) for v in stage],
-                        categories=PHASES, ordered=True)
+    # ── keep it, or fall back to the clusters ────────────────────────────────
+    cyclum_phase = np.array([best_map.get(v, None) for v in stage], dtype=object)
+    ok, _ = marker_peaks_ok(cyclum_phase, s_score, g2m_score)
+    log.info("Cyclum arcs, renamed: both marker peaks in place? %s", ok)
+
+    source = args.source
+    if source == "auto":
+        source = "cyclum" if ok else "cluster"
+        if source == "cluster":
+            log.warning("no labelling of Cyclum's arcs puts both marker peaks "
+                        "where they belong, so its partition cuts across the "
+                        "marker-defined states. Falling back to the Leiden "
+                        "clusters.")
+
+    if source == "cluster":
+        if args.cluster_col not in obs.columns:
+            log.warning("no %r in obs; keeping the Cyclum labelling despite "
+                        "the failed check", args.cluster_col)
+            source, phase = "cyclum", cyclum_phase
+        else:
+            phase, cl_tab = phase_from_clusters(obs, args.cluster_col,
+                                                s_score, g2m_score)
+            write_table(cl_tab, out / "cyclum_cluster_phase_assignment.csv")
+            log.info("cluster -> phase:\n%s", cl_tab.to_string(index=False))
+            ok2, _ = marker_peaks_ok(phase, s_score, g2m_score)
+            log.info("cluster labelling: both marker peaks in place? %s", ok2)
+            if not ok2:
+                log.warning("the clusters do not satisfy the markers either; "
+                            "neither partition in this reference separates the "
+                            "phases. Treat every phase here as provisional.")
+    else:
+        phase = cyclum_phase
+
+    if not (out / "cyclum_cluster_phase_assignment.csv").exists():
+        write_table(pd.DataFrame([{"status": "not used",
+                                   "reason": f"phase taken from {source}"}]),
+                    out / "cyclum_cluster_phase_assignment.csv")
+    log.info("phase source: %s", source)
+    cc = pd.Categorical(phase, categories=PHASES, ordered=True)
     adata.obs["cc_phase"] = cc
-    adata.obs["cc_phase_source"] = f"cyclum:{args.stage_col}:marker_anchored"
+    adata.obs["cc_phase_source"] = (
+        f"cyclum:{args.stage_col}:marker_anchored" if source == "cyclum"
+        else f"leiden:{args.cluster_col}:marker_named")
     n_lab = int(pd.notna(cc).sum())
     log.info("cc_phase set on %d/%d cells; distribution %s",
              n_lab, adata.n_obs, dict(pd.Series(cc).value_counts(dropna=True)))

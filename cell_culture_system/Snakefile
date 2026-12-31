@@ -888,6 +888,13 @@ rule transfer_cell_cycle_labels:
         script = "../snakemake_scripts/analysis/revision/transfer_cell_cycle_labels.py",
         outdir = "results/revision/cyclum/{plat}",
         k      = config.get("cc_transfer_k", 15),
+        # Neighbours are found among the cell-cycle genes alone. The full
+        # Harmony embedding is dominated by infection, so infected cells sit
+        # off the uninfected manifold for reasons unrelated to the cell cycle
+        # and kNN has no honest neighbour to copy from.
+        ccgenes= config.get("cell_cycle_gene_list",
+                            config.get("scribe_exclude_genes",
+                                       "config/gene_lists/cell_cycle_FBgn.txt")),
         pctile = config.get("cc_transfer_off_manifold_percentile", 95),
         minconf= config.get("cc_transfer_min_confidence", 0.5),
     log:
@@ -910,6 +917,7 @@ rule transfer_cell_cycle_labels:
             --output {output.h5ad} \
             --output-dir {params.outdir} \
             --n-neighbors {params.k} \
+            --cc-genes {params.ccgenes} \
             --off-manifold-percentile {params.pctile} \
             --min-confidence {params.minconf} \
             --verbose
@@ -930,6 +938,7 @@ rule anchor_cyclum_phase:
         h5ad = "results/integrated/integrated_uninfected_{plat}_with_cellcycle.h5ad",
     output:
         anchoring  = "results/revision/cyclum/{plat}/cyclum_anchoring.csv",
+        cl_assign  = "results/revision/cyclum/{plat}/cyclum_cluster_phase_assignment.csv",
         by_cluster = "results/revision/cyclum/{plat}/cyclum_phase_by_cluster.csv",
         check      = "results/revision/cyclum/{plat}/cyclum_phase_marker_check.csv",
         umap       = "results/revision/cyclum/{plat}/cyclum_umap.pdf",
@@ -937,6 +946,11 @@ rule anchor_cyclum_phase:
     params:
         script = "../snakemake_scripts/analysis/revision/anchor_cyclum_phase.py",
         outdir = "results/revision/cyclum/{plat}",
+        # auto: rename Cyclum's arcs, but fall back to naming the Leiden
+        # clusters when no renaming puts both marker peaks where they belong.
+        # That is the 10X case: its arcs cut along total proliferation, so one
+        # arc holds the peak of both scores.
+        source = config.get("cell_cycle_phase_source", "auto"),
     log:
         "logs/revision/anchor_cyclum_{plat}.log"
     threads: 4
@@ -957,6 +971,7 @@ rule anchor_cyclum_phase:
             --output-dir {params.outdir} \
             --h5ad-out {output.anchored} \
             --platform {wildcards.plat} \
+            --source {params.source} \
             --verbose
         """
 
