@@ -693,9 +693,19 @@ def analyze_titer_by_cluster(adata, fig_dir, sample):
     # ── Kruskal-Wallis ────────────────────────────────────────────────────────
     groups = [obs_titer[obs_titer["leiden"] == c]["wolbachia_titer"].values
               for c in clusters if (obs_titer["leiden"] == c).sum() > 0]
-    h, p_kw = kruskal(*groups)
-    print(f"\nKruskal-Wallis: H={h:.2f}  p={p_kw:.2e}")
-    print("Titer {'SIGNIFICANTLY' if p_kw < 0.05 else 'does NOT'} differ across clusters")
+    # In the uninfected reference every cell has titer 0, so the values are
+    # identical by construction and Kruskal-Wallis is undefined. That is the
+    # expected state of that arm, not a failure, so report it and carry on.
+    all_vals = np.concatenate(groups) if groups else np.array([])
+    if len(groups) < 2 or all_vals.size == 0 or np.all(all_vals == all_vals.flat[0]):
+        h, p_kw = np.nan, np.nan
+        print(f"\nKruskal-Wallis: not run ({len(groups)} cluster(s), "
+              f"{'all titers identical' if all_vals.size else 'no titer values'}). "
+              "Expected where every cell is uninfected.")
+    else:
+        h, p_kw = kruskal(*groups)
+        print(f"\nKruskal-Wallis: H={h:.2f}  p={p_kw:.2e}")
+        print(f"Titer {'SIGNIFICANTLY' if p_kw < 0.05 else 'does NOT'} differ across clusters")
 
     # Summary stats
     stats = obs_titer.groupby("leiden")["wolbachia_titer"].agg(
@@ -935,10 +945,19 @@ def integrate(
     )
 
     # ── Condition enrichment ──────────────────────────────────────────────────
-    analyze_condition_enrichment(adata, fig_dir, sample)
+    # These are descriptive add-ons. They must not be able to discard an
+    # integration that has already cost a Harmony run: the object is written
+    # below whatever they do.
+    try:
+        analyze_condition_enrichment(adata, fig_dir, sample)
+    except Exception as exc:                       # noqa: BLE001
+        print(f"  condition enrichment skipped: {type(exc).__name__}: {exc}")
 
     # ── Titer analysis ────────────────────────────────────────────────────────
-    analyze_titer_by_cluster(adata, fig_dir, sample)
+    try:
+        analyze_titer_by_cluster(adata, fig_dir, sample)
+    except Exception as exc:                       # noqa: BLE001
+        print(f"  titer-by-cluster skipped: {type(exc).__name__}: {exc}")
 
     # ── SCEPTIC export ────────────────────────────────────────────────────────
     export_sceptic(adata, fig_dir=fig_dir, sample=sample, n_pcs=n_pcs)
