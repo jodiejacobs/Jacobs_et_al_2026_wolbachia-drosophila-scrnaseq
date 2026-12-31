@@ -131,6 +131,9 @@ cellcycle_partition: "medium"
 cellcycle_mem: 32000
 cellcycle_time: "2:00:00"
 
+cell_cycle_s_genes:   "config/gene_lists/cell_cycle_S_selected.txt"
+cell_cycle_g2m_genes: "config/gene_lists/cell_cycle_G2M_selected.txt"
+
 cluster_marker_pathway_script: "../snakemake_scripts/method_comparison/cluster_marker_pathway_analysis.py"
 # Optional overrides:
 # cluster_marker_de_method: "wilcoxon"
