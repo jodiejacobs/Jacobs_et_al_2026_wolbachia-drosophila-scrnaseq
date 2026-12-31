@@ -48,7 +48,7 @@ ANNOTATED_H5AD = config.get(
 # uninfected baseline must read this one instead.
 ANNOTATED_WITH_REF = config.get(
     "revision_annotated_with_reference_h5ad",
-    ANNOTATED_H5AD.replace(".h5ad", "_combined.h5ad"),
+    ANNOTATED_H5AD.replace(".h5ad", "_combined_cc.h5ad"),
 )
 # Titer recomputation reads wolbachia_16S_counts and host_rRNA_counts, which
 # snakemake_scripts/filtering/titer.py writes per sample and integration
@@ -407,18 +407,24 @@ rule revision_ddr_dynamics:
 rule revision_cell_cycle_markers:
     wildcard_constraints:
         plat = "pipseq|10x"
-    """Marker-based cell cycle, and how infection changes it.
+    """Cell cycle by phase, and how infection changes it.
 
-    Replaces the Cyclum axis for this question: Cyclum ran on a matrix that
-    integrate_v2.py had stripped of every cell-cycle gene, so its pseudotime
-    was not cell cycle. The marker scores are computed before that subset.
+    Phases come from Cyclum, anchored to the markers and transferred to the
+    query cells by kNN (see anchor_cyclum_phase and transfer_cell_cycle_labels).
+    Cyclum is the caller because its proportions are credible, whereas
+    score_genes_cell_cycle puts ~60% of PIPseq cells in S on gene sets that are
+    only 16-17/24 (S) and 10/17 (G2/M) complete, which biases phase calls
+    toward S. The marker scores still anchor the names and are reported, but
+    they do not assign the phase.
+
     Reads the reference + query object, because the uninfected baseline is
     absent from the query-only one.
     """
     input:
-        h5ad = "results/integrated/integrated_by_cellcycle_{plat}_combined.h5ad"
+        h5ad = "results/integrated/integrated_by_cellcycle_{plat}_combined_cc.h5ad"
     output:
         by_library  = f"{REVISION_DIR}/cell_cycle/{{plat}}/phase_by_library.csv",
+        by_condition= f"{REVISION_DIR}/cell_cycle/{{plat}}/phase_by_condition.csv",
         contrast    = f"{REVISION_DIR}/cell_cycle/{{plat}}/phase_infected_vs_uninfected.csv",
         vs_titer    = f"{REVISION_DIR}/cell_cycle/{{plat}}/score_vs_titer_by_library.csv",
         ddr         = f"{REVISION_DIR}/cell_cycle/{{plat}}/ddr_by_phase.csv",
@@ -428,6 +434,12 @@ rule revision_cell_cycle_markers:
         script     = f"{REVISION_SCRIPTS}/cell_cycle_markers.py",
         outdir     = f"{REVISION_DIR}/cell_cycle/{{plat}}",
         uninfected = config.get("uninfected_control_condition", "JW18DOX-Ctrl"),
+        # The transferred Cyclum phase, set on every cell. Fall back to the
+        # marker column only by changing this.
+        phase_col  = config.get("cell_cycle_phase_col", "cc_phase"),
+        # The DDR sets are FlyBase symbols; var_names are FBgn ids. Without
+        # this map every set scores zero genes, silently.
+        t2g        = config["transcripts_to_genes"],
         platform   = "{plat}"
     log:
         "logs/revision/cell_cycle_markers_{plat}.log"
@@ -446,6 +458,8 @@ rule revision_cell_cycle_markers:
             --input {input.h5ad} \
             --output-dir {params.outdir} \
             --uninfected {params.uninfected} \
+            --phase-col {params.phase_col} \
+            --t2g {params.t2g} \
             --platform {params.platform} --verbose
         """
 

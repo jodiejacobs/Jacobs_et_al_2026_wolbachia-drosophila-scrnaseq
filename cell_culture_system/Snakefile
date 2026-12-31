@@ -188,6 +188,10 @@ rule all:
         "results/velocity/pseudotime_comparison/directionality_summary.csv",
         f"results/scribe/{config.get('scribe_platform', 'pipseq')}/edges.csv",
         # Revision analyses (rules/revision.smk)
+        *expand("results/revision/cyclum/{plat}/cyclum_umap.pdf",
+               plat=CELL_CYCLE_PLATFORMS),
+        *expand("results/revision/cyclum/{plat}/cc_transfer_qc.csv",
+               plat=CELL_CYCLE_PLATFORMS),
         *REVISION_TARGETS,
 
 
@@ -861,6 +865,102 @@ rule cell_cycle_analysis_uninfected:
         
         """
 
+rule transfer_cell_cycle_labels:
+    """Carry the anchored phases from the reference onto the query cells.
+
+    Cyclum fits the uninfected reference only, so query cells have no phase.
+    This copies the label across the shared Harmony embedding by kNN, and
+    reports what that is worth: leave-one-out accuracy on the reference, and
+    how many query cells sit beyond the reference manifold. A high vote
+    fraction on an off-manifold cell is confidently wrong, so read the
+    distance flag, not the confidence.
+    """
+    wildcard_constraints:
+        plat = "pipseq|10x"
+    input:
+        combined = "results/integrated/integrated_by_cellcycle_{plat}_combined.h5ad",
+    output:
+        h5ad         = "results/integrated/integrated_by_cellcycle_{plat}_combined_cc.h5ad",
+        qc           = "results/revision/cyclum/{plat}/cc_transfer_qc.csv",
+        by_condition = "results/revision/cyclum/{plat}/cc_transfer_by_condition.csv",
+        confusion    = "results/revision/cyclum/{plat}/cc_transfer_confusion.csv",
+    params:
+        script = "../snakemake_scripts/analysis/revision/transfer_cell_cycle_labels.py",
+        outdir = "results/revision/cyclum/{plat}",
+        k      = config.get("cc_transfer_k", 15),
+        pctile = config.get("cc_transfer_off_manifold_percentile", 95),
+        minconf= config.get("cc_transfer_min_confidence", 0.5),
+    log:
+        "logs/revision/transfer_cell_cycle_{plat}.log"
+    threads: 8
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 128000),
+        runtime         = 120
+    shell:
+        """
+        exec > {log} 2>&1
+        set +u
+        source {CONDA_BASE}/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+        set -u
+
+        python {params.script} \
+            --input {input.combined} \
+            --output {output.h5ad} \
+            --output-dir {params.outdir} \
+            --n-neighbors {params.k} \
+            --off-manifold-percentile {params.pctile} \
+            --min-confidence {params.minconf} \
+            --verbose
+        """
+
+
+rule anchor_cyclum_phase:
+    """Rename Cyclum's three groups to match the markers, then draw the UMAPs.
+
+    A circular pseudotime has no orientation or origin, so the G0/G1, S and
+    G2/M names land by convention and can come out rotated or mirrored, and
+    did so differently in the two kits. This keeps the partition and fixes
+    only the names, which is what makes the kits comparable.
+    """
+    wildcard_constraints:
+        plat = "pipseq|10x"
+    input:
+        h5ad = "results/integrated/integrated_uninfected_{plat}_with_cellcycle.h5ad",
+    output:
+        anchoring  = "results/revision/cyclum/{plat}/cyclum_anchoring.csv",
+        by_cluster = "results/revision/cyclum/{plat}/cyclum_phase_by_cluster.csv",
+        check      = "results/revision/cyclum/{plat}/cyclum_phase_marker_check.csv",
+        umap       = "results/revision/cyclum/{plat}/cyclum_umap.pdf",
+        anchored   = "results/integrated/integrated_uninfected_{plat}_with_cellcycle_anchored.h5ad",
+    params:
+        script = "../snakemake_scripts/analysis/revision/anchor_cyclum_phase.py",
+        outdir = "results/revision/cyclum/{plat}",
+    log:
+        "logs/revision/anchor_cyclum_{plat}.log"
+    threads: 4
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = config.get("revision_mem", 64000),
+        runtime         = 60
+    shell:
+        """
+        exec > {log} 2>&1
+        set +u
+        source {CONDA_BASE}/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+        set -u
+
+        python {params.script} \
+            --input {input.h5ad} \
+            --output-dir {params.outdir} \
+            --h5ad-out {output.anchored} \
+            --platform {wildcards.plat} \
+            --verbose
+        """
+
+
 rule cyclum_analysis_uninfected:
     wildcard_constraints:
         plat = "pipseq|10x"
@@ -948,7 +1048,9 @@ rule project_to_cell_cycle:
         plat = "pipseq|10x"
     input:
         query_h5ad = "results/integrated/integrated_with_cellcycle.h5ad",
-        ref_h5ad   = "results/integrated/integrated_uninfected_{plat}_with_cellcycle.h5ad"
+        # Anchored, so cc_phase rides along on the reference cells and the
+        # kNN transfer below has something correctly named to copy.
+        ref_h5ad   = "results/integrated/integrated_uninfected_{plat}_with_cellcycle_anchored.h5ad"
     output:
         projected_h5ad = "results/integrated/integrated_by_cellcycle_{plat}.h5ad",
         # The script also writes the reference + query object. It carries the

@@ -42,10 +42,15 @@ from revision_common import (
     setup_logging,
     write_table,
 )
-from ddr_gene_dynamics import DEFAULT_GENE_SETS
+from ddr_gene_dynamics import (
+    DEFAULT_GENE_SETS,
+    load_symbol_map,
+    resolve_genes,
+)
 
 OUTPUTS = [
     "phase_by_library.csv",
+    "phase_by_condition.csv",
     "phase_infected_vs_uninfected.csv",
     "score_vs_titer_by_library.csv",
     "ddr_by_phase.csv",
@@ -81,7 +86,15 @@ def parse_args():
                    help="annotated object carrying phase / S_score / G2M_score")
     p.add_argument("--output-dir", required=True)
     p.add_argument("--uninfected", default="JW18DOX-Ctrl",
-                   help="condition treated as the uninfected baseline")
+                   help="condition treated as the uninfected baseline for the "
+                        "reference and for the titer correlations")
+    p.add_argument("--infected-prefix", default="JW18wMel",
+                   help="condition prefix marking Wolbachia-carrying libraries")
+    p.add_argument("--uninfected-prefix", default="JW18DOX",
+                   help="condition prefix marking tetracycline-cleared libraries")
+    p.add_argument("--t2g", default=None,
+                   help="kb transcripts_to_genes.txt, to map FlyBase symbols in "
+                        "the DDR sets onto the identifiers in var_names")
     p.add_argument("--platform", default="pipseq",
                    help="restrict to one platform; 'all' to pool")
     p.add_argument("--phase-col", default="phase",
@@ -178,30 +191,112 @@ def main():
 
     # ── 1. phase composition per library ─────────────────────────────────────
     per_lib = phase_fractions(obs, cols)
-    write_table(per_lib, out / "phase_by_library.csv")
     if per_lib.empty:
         bail("no library had enough cells", [out / n for n in OUTPUTS])
 
-    # ── 2. infected vs uninfected, tested across libraries ───────────────────
-    un = per_lib[per_lib.condition == args.uninfected]
-    inf = per_lib[per_lib.condition != args.uninfected]
-    rows = []
-    for ph in PHASES:
-        col = f"frac_{ph}"
-        a, b = un[col].to_numpy(float), inf[col].to_numpy(float)
-        row = {"phase": ph, "n_uninfected_libraries": len(a),
-               "n_infected_libraries": len(b),
-               "mean_uninfected": float(np.mean(a)) if len(a) else np.nan,
-               "mean_infected": float(np.mean(b)) if len(b) else np.nan}
-        row["difference"] = row["mean_infected"] - row["mean_uninfected"]
-        if len(a) >= 3 and len(b) >= 3:
-            u = stats.mannwhitneyu(a, b, alternative="two-sided")
-            row["mannwhitney_u"], row["p_value"] = float(u.statistic), float(u.pvalue)
+    # ── 2. phase by role, with every contrast stated ─────────────────────────
+    # Three roles, never pooled:
+    #   infected            JW18wMel-*     carries Wolbachia
+    #   uninfected_baseline JW18DOX-Ctrl   cleared, untreated; the reference
+    #   uninfected_treated  JW18DOX-<x>    cleared but treated (e.g. SV-D1).
+    #                                      Reported on its own. Folding it into
+    #                                      "uninfected" hides the treatment
+    #                                      effect; calling it infected inverts
+    #                                      the comparison outright.
+    # Contrasts are built from condition pairs and each row says what it asks,
+    # so no group spans more than one condition.
+    cond = per_lib.condition.astype(str)
+    ip, up = args.infected_prefix, args.uninfected_prefix
+    base = args.uninfected
+
+    def role_of(c):
+        if c.startswith(ip):
+            return "infected"
+        if c == base:
+            return "uninfected_baseline"
+        if c.startswith(up):
+            return "uninfected_treated"
+        return "unassigned"
+
+    per_lib = per_lib.assign(role=[role_of(c) for c in cond])
+    per_lib = per_lib.assign(stratum=cond.str.replace(
+        rf"^({ip}|{up})-?", "", regex=True).replace("", "Ctrl"))
+    write_table(per_lib, out / "phase_by_library.csv")
+
+    for r, g in per_lib.groupby("role", observed=True):
+        log.info("role %-20s %2d libraries: %s", r, len(g),
+                 sorted(g.condition.unique()))
+    if (per_lib.role == "unassigned").any():
+        log.warning("conditions matching neither prefix, left out of every "
+                    "contrast: %s",
+                    sorted(per_lib.loc[per_lib.role == "unassigned", "condition"].unique()))
+
+    by_cond = {c: g for c, g in per_lib.groupby("condition", observed=True)}
+    inf_conds = sorted(c for c in by_cond if c.startswith(ip))
+    trt_conds = sorted(c for c in by_cond
+                       if c.startswith(up) and c != base)
+
+    contrasts = []
+    # a) what the treatment alone does, in cleared cells
+    for c in trt_conds:
+        contrasts.append(("treatment_only", c, base,
+                          "effect of the treatment with no Wolbachia present"))
+    # b) infection, matched on treatment where a partner exists
+    for c in inf_conds:
+        stratum = c[len(ip):].lstrip("-") or "Ctrl"
+        partner = next((d for d in by_cond
+                        if d.startswith(up)
+                        and (d[len(up):].lstrip("-") or "Ctrl") == stratum), None)
+        if partner is not None:
+            contrasts.append((
+                "infection_matched", c, partner,
+                "infection with the treatment held constant"
+                if partner != base else
+                "infection in untreated cells; the primary contrast"))
         else:
-            row["mannwhitney_u"] = row["p_value"] = np.nan
-            row["note"] = "too few libraries to test"
-        rows.append(row)
-    write_table(pd.DataFrame(rows), out / "phase_infected_vs_uninfected.csv")
+            contrasts.append((
+                "infection_unmatched", c, base,
+                f"no cleared partner for stratum {stratum!r}; infection and "
+                f"treatment are confounded in this row"))
+
+    rows = []
+    for kind, c_test, c_ref, question in contrasts:
+        gt, gr = by_cond[c_test], by_cond[c_ref]
+        for ph in PHASES:
+            col = f"frac_{ph}"
+            a, b = gr[col].to_numpy(float), gt[col].to_numpy(float)
+            row = {"contrast": kind, "phase": ph,
+                   "test_condition": c_test, "reference_condition": c_ref,
+                   "question": question,
+                   "n_test_libraries": len(b), "n_reference_libraries": len(a),
+                   "mean_reference": float(np.mean(a)),
+                   "mean_test": float(np.mean(b)),
+                   "difference": float(np.mean(b) - np.mean(a)),
+                   "min_library_n_cells": int(min(gt.n_cells.min(),
+                                                  gr.n_cells.min()))}
+            if len(a) >= 3 and len(b) >= 3:
+                u = stats.mannwhitneyu(a, b, alternative="two-sided")
+                row["mannwhitney_u"] = float(u.statistic)
+                row["p_value"] = float(u.pvalue)
+            else:
+                row["mannwhitney_u"] = row["p_value"] = np.nan
+                row["note"] = (f"too few libraries to test ({len(a)}v{len(b)}); "
+                               f"judge by the difference, by the smallest "
+                               f"library, and by whether the other kit agrees")
+            rows.append(row)
+    df_phase = pd.DataFrame(rows)
+    df_phase["is_primary"] = (df_phase.test_condition.eq(f"{ip}-Ctrl")
+                              & df_phase.reference_condition.eq(base))
+    write_table(df_phase, out / "phase_infected_vs_uninfected.csv")
+
+    # Composition of every condition, so the arms with no partner are still
+    # visible without being forced into a contrast.
+    comp = (per_lib.groupby(["role", "condition"], observed=True)
+            .agg(n_libraries=("n_cells", "size"), n_cells=("n_cells", "sum"),
+                 **{f"mean_frac_{ph}": (f"frac_{ph}", "mean") for ph in PHASES},
+                 **{f"sd_frac_{ph}": (f"frac_{ph}", "std") for ph in PHASES})
+            .reset_index())
+    write_table(comp, out / "phase_by_condition.csv")
 
     # ── 3. cell cycle score against titer, within infected libraries ─────────
     # One correlation per library, then ask whether those correlations are
@@ -214,8 +309,9 @@ def main():
         lg = obs["log10_wolbachia_titer"].astype(float) \
             if "log10_wolbachia_titer" in obs else np.log10(t_all.where(t_all > 0))
         for lib, g in obs.groupby("_library", observed=True):
-            if g[cols["condition"]].astype(str).iloc[0] == args.uninfected:
-                continue
+            c0 = g[cols["condition"]].astype(str).iloc[0]
+            if not c0.startswith(args.infected_prefix):
+                continue  # titer is undefined in cleared libraries
             x = lg.loc[g.index].to_numpy(float)
             ok = np.isfinite(x)
             if ok.sum() < 30:
@@ -245,10 +341,23 @@ def main():
     # ── 4. DDR gene sets by phase ────────────────────────────────────────────
     rows = []
     src = adata.raw.to_adata() if adata.raw is not None else adata
+    # The sets are FlyBase symbols; var_names here are FBgn identifiers, so a
+    # direct membership test finds nothing. Map them the way
+    # ddr_gene_dynamics.py already does.
+    symbol_map = load_symbol_map(args.t2g)
+    if not symbol_map and not any(g in set(src.var_names)
+                                  for gs in DEFAULT_GENE_SETS.values() for g in gs):
+        log.warning("no --t2g given and no set member matches var_names "
+                    "(first: %s); DDR sets cannot be scored",
+                    list(src.var_names[:3]))
     for name, genes in DEFAULT_GENE_SETS.items():
-        present = [g for g in genes if g in src.var_names]
+        present, missing = resolve_genes(genes, src.var_names, symbol_map)
+        log.info("DDR set %-26s %2d/%2d present%s", name, len(present), len(genes),
+                 f", missing {missing}" if missing else "")
         if len(present) < 3:
             rows.append({"gene_set": name, "n_genes_present": len(present),
+                         "n_genes_in_set": len(genes),
+                         "missing_genes": ";".join(missing),
                          "note": "too few genes present to score"})
             continue
         tmp = src.copy()
@@ -259,6 +368,8 @@ def main():
                           "library": obs["_library"].to_numpy()})
         for (ph, cond), g in d.groupby(["phase", "condition"], observed=True):
             rows.append({"gene_set": name, "n_genes_present": len(present),
+                         "n_genes_in_set": len(genes),
+                         "missing_genes": ";".join(missing),
                          "phase": ph, "condition": cond, "n_cells": len(g),
                          "mean_score": float(g.score.mean()),
                          "median_score": float(g.score.median())})
