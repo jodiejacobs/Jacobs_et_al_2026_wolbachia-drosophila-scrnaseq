@@ -14,7 +14,10 @@ CONDA_BASE = os.path.dirname(os.path.dirname(SCANPY_ENV))
 
 # Load samples information
 samples_df = pd.read_csv(config["samples_file"], header=None, sep=',')
-samples_df = samples_df.apply(lambda x: x.str.strip() if x.dtype == "object" else x)
+# Strip by value, not by dtype: pandas reports string columns as "str"
+# rather than "object" from 3.0, and a dtype test silently skips the
+# strip there, leaving a leading space in every sample id.
+samples_df = samples_df.map(lambda v: v.strip() if isinstance(v, str) else v)
 
 # Change index format to use hyphen between condition and replicate
 samples_df.index = [(row[0] + "-" + str(row[2]) + "_" + row[1]) for _, row in samples_df.iterrows()]
@@ -92,7 +95,28 @@ include: "rules/revision.smk"
 # clustering and UMAP, which is what you want when the cell cycle is itself
 # a finding. True reverts to masking them, which keeps proliferation from
 # shaping clusters when the question is infection state alone.
+# The cell cycle is analysed once per kit: PIPseq carries the time course and
+# is the main arm, 10X has only Ctrl and D1 and serves as the replication
+# check. Each arm uses its own uninfected reference, so no label is ever
+# transferred across chemistries.
+def uninfected_reference_libraries(plat):
+    """The uninfected control libraries of one kit, for its cell-cycle
+    reference. Raises rather than returning nothing, because an empty
+    input list would have Snakemake build a reference from no cells."""
+    sel = [s for s in SAMPLE_IDS
+           if "DOX-Ctrl" in s and s.rsplit("_", 1)[-1] == plat]
+    if not sel:
+        raise ValueError(
+            f"no uninfected control libraries for platform {plat!r}. "
+            f"Sample ids: {sorted(SAMPLE_IDS)}")
+    return sel
+
+CELL_CYCLE_PLATFORMS = config.get("cell_cycle_platforms", ["pipseq", "10x"])
+MAIN_PLATFORM = config.get("revision_platform", "pipseq")
+
 CC_FLAG = "" if config.get("mask_cell_cycle_genes", False) else "--keep_cell_cycle_genes"
+HARMONY_ARGS = (f'--harmony_vars {" ".join(config.get("harmony_vars", ["method", "replicate"]))}'
+                f' --harmony_theta {config.get("harmony_theta", 2.0)}')
 
 # Main rule that defines the final output
 rule all:
@@ -124,15 +148,18 @@ rule all:
         # Integration
         "results/integrated/integrated.h5ad",
         # Cell cycle for uninfected samples
-        "results/integrated/integrated_uninfected_with_cellcycle.h5ad",
-        "results/integrated/integrated_uninfected_with_cellcycle_annotated/JW18_uninfected_cyclum_annotated.h5ad",
+        expand("results/integrated/integrated_uninfected_{plat}_with_cellcycle.h5ad",
+               plat=CELL_CYCLE_PLATFORMS),
+        expand("results/integrated/integrated_uninfected_{plat}_with_cellcycle_annotated/"
+               "JW18_uninfected_cyclum_annotated.h5ad", plat=CELL_CYCLE_PLATFORMS),
         # Validate PIPseq and 10X clustering
         "results/validate_pipseq/label_transfer_confusion_matrix.csv",
         "results/validate_pipseq/directed_marker_overlap_with_pvals.csv",
         "results/validate_pipseq/pseudobulk_spearman_matrix.csv",
         # Cell cycle
         "results/cellcycle/.done",
-        "results/integrated/integrated_by_cellcycle.h5ad",
+        expand("results/integrated/integrated_by_cellcycle_{plat}.h5ad",
+               plat=CELL_CYCLE_PLATFORMS),
         # Cluster marker + pathway analysis
         "results/cluster_marker_pathway/wolbachia_infection_markers_top50.csv",
         expand("results/sceptic/{sample}/sceptic_results_{sample}.csv",
@@ -698,21 +725,30 @@ rule extract_abundant_16s:
         """
 
 rule integrate_uninfected:
+    wildcard_constraints:
+        plat = "pipseq|10x"
     input:
         # Matches the *DOX-Ctrl* glob the script previously read, so the
         # declared inputs and the files actually integrated are the same set
-        files = expand("results/filtered_h5ad/{sample_id}.h5ad", sample_id=[s for s in SAMPLE_IDS if "DOX-Ctrl" in s]),
+        # Optionally restrict the cell-cycle reference to one platform. The
+        # time course is PIPseq, so a reference built from both chemistries
+        # adds a platform axis that Harmony then has to remove, for cells the
+        # query never has to be matched to. Set uninfected_reference_platform
+        # to "" to use both.
+        files = lambda w: expand("results/filtered_h5ad/{sample_id}.h5ad",
+                                 sample_id=uninfected_reference_libraries(w.plat)),
     output:
-        integrated = "results/integrated/integrated_uninfected.h5ad",
+        integrated = "results/integrated/integrated_uninfected_{plat}.h5ad",
     params:
         cc_flag      = CC_FLAG,
+        harmony      = HARMONY_ARGS,
         script       = config["integrate_script"],
-        sample       = "JW18DOX-Ctrl",
+        sample       = "JW18DOX-Ctrl-{plat}",
         fig_dir      = "results/integrated/figures_uninfected",
-        out_path     = "results/integrated/integrated_uninfected.h5ad",
+        out_path     = "results/integrated/integrated_uninfected_{plat}.h5ad",
         resolution   = '0.3',
     log:
-        "logs/integrate/integrate_uninfected.log"   
+        "logs/integrate/integrate_uninfected_{plat}.log"   
     threads:
         config.get("integrate_threads", 16)
     resources:
@@ -732,7 +768,7 @@ rule integrate_uninfected:
         python {params.script} \
             --files {input.files} \
             --sample {params.sample} \
-            {params.cc_flag} \
+            {params.cc_flag} {params.harmony} \
             --batch_key batch \
             --min_cells 3 \
             --min_genes 200 \
@@ -751,6 +787,7 @@ rule integrate:
         integrated = "results/integrated/integrated.h5ad"
     params:
         cc_flag      = CC_FLAG,
+        harmony      = HARMONY_ARGS,
         script        = config["integrate_script"],
         sample        = "wolbachia_infection",
         fig_dir       = "results/integrated/figures",
@@ -778,7 +815,7 @@ rule integrate:
         python {params.script} \
             --files {input.files} \
             --sample {params.sample} \
-            {params.cc_flag} \
+            {params.cc_flag} {params.harmony} \
             --batch_key batch \
             --min_cells 3 \
             --min_genes 700 \
@@ -791,14 +828,16 @@ rule integrate:
         """
 
 rule cell_cycle_analysis_uninfected:
+    wildcard_constraints:
+        plat = "pipseq|10x"
     input:
-        h5ad = "results/integrated/integrated_uninfected.h5ad",
+        h5ad = "results/integrated/integrated_uninfected_{plat}.h5ad",
     output:
-        annotated_h5ad = "results/integrated/integrated_uninfected_with_cellcycle.h5ad",
+        annotated_h5ad = "results/integrated/integrated_uninfected_{plat}_with_cellcycle.h5ad",
     params:
         script = config["cell_cycle_script"]
     log:
-        "logs/cellcycle/cyclum_uninfected.log"
+        "logs/cellcycle/cyclum_uninfected_{plat}.log"
     threads:
         config["cell_cycle_threads"]
     resources:
@@ -823,11 +862,13 @@ rule cell_cycle_analysis_uninfected:
         """
 
 rule cyclum_analysis_uninfected:
+    wildcard_constraints:
+        plat = "pipseq|10x"
     input:
-        h5ad = "results/integrated/integrated_uninfected_with_cellcycle.h5ad",
+        h5ad = "results/integrated/integrated_uninfected_{plat}_with_cellcycle.h5ad",
     output:
-        annotated    = directory("results/integrated/integrated_uninfected_with_cellcycle_annotated"),
-        result       = "results/integrated/integrated_uninfected_with_cellcycle_annotated/JW18_uninfected_cyclum_annotated.h5ad",
+        annotated    = directory("results/integrated/integrated_uninfected_{plat}_with_cellcycle_annotated"),
+        result       = "results/integrated/integrated_uninfected_{plat}_with_cellcycle_annotated/JW18_uninfected_cyclum_annotated.h5ad",
         # umap_dir     = directory("results/integrated/integrated_uninfected_with_cellcycle_annotated/JW18_uninfected_umap_per_gene"),
         # cc_stats     = "results/integrated/integrated_uninfected_with_cellcycle_annotated/JW18_uninfected_cc_cluster_stats.csv",
         # de_genes     = "results/integrated/integrated_uninfected_with_cellcycle_annotated/JW18_uninfected_validation_de_genes.csv",
@@ -836,7 +877,7 @@ rule cyclum_analysis_uninfected:
         n_top_genes  = config.get("cyclum_n_top_genes", 5),
         n_umap_genes = config.get("cyclum_n_umap_genes", 6),
     log:
-        "logs/cellcycle/cyclum_uninfected_analysis.log"
+        "logs/cellcycle/cyclum_uninfected_analysis_{plat}.log"
     threads:
         config["cell_cycle_threads"]
     resources:
@@ -903,20 +944,22 @@ rule cell_cycle_analysis:
         """
 
 rule project_to_cell_cycle:
+    wildcard_constraints:
+        plat = "pipseq|10x"
     input:
         query_h5ad = "results/integrated/integrated_with_cellcycle.h5ad",
-        ref_h5ad   = "results/integrated/integrated_uninfected_with_cellcycle.h5ad"
+        ref_h5ad   = "results/integrated/integrated_uninfected_{plat}_with_cellcycle.h5ad"
     output:
-        projected_h5ad = "results/integrated/integrated_by_cellcycle.h5ad",
+        projected_h5ad = "results/integrated/integrated_by_cellcycle_{plat}.h5ad",
         # The script also writes the reference + query object. It carries the
         # uninfected JW18DOX-Ctrl cells, which the projected file does not,
         # because that file holds query cells only.
-        combined_h5ad  = "results/integrated/integrated_by_cellcycle_combined.h5ad",
-        flag           = touch("results/cellcycle_projection/.done")
+        combined_h5ad  = "results/integrated/integrated_by_cellcycle_{plat}_combined.h5ad",
+        flag           = touch("results/cellcycle_projection/{plat}.done")
     params:
         script = config["project_cell_cycle_script"]
     log:
-       "logs/cellcycle/projection.log"
+       "logs/cellcycle/projection_{plat}.log"
     threads:
         config.get("cellcycle_projection_threads", 4)
     resources:
@@ -937,6 +980,7 @@ rule project_to_cell_cycle:
         python {params.script} \
             --query {input.query_h5ad} \
             --ref {input.ref_h5ad} \
+            --platform {wildcards.plat} \
             --out_path {output.projected_h5ad}
         """
 

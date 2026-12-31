@@ -19,7 +19,9 @@ REVISION_TARGETS = [
     f"{REVISION_DIR}/replicate_stats/library_level_tests.csv",
     f"{REVISION_DIR}/composition/cluster_dominance.csv",
     f"{REVISION_DIR}/ddr/ddr_library_level_tests.csv",
-    f"{REVISION_DIR}/cell_cycle/phase_by_library.csv",
+    *[f"{REVISION_DIR}/cell_cycle/{p}/phase_by_library.csv"
+      for p in config.get("cell_cycle_platforms", ["pipseq", "10x"])],
+    f"{REVISION_DIR}/cross_kit/cell_cycle_concordance.csv",
 ]
 
 # titer_vs_genomic and culture_drift need inputs the pipeline does not
@@ -33,9 +35,13 @@ REVISION_SCRIPTS = config.get("revision_script_dir", "../snakemake_scripts/analy
 # SCANPY_ENV comes from the main Snakefile (config["scanpy_env"]).
 
 # The clustered, annotated object used for everything cell-state related.
+# The cell cycle is projected once per kit. PIPseq is the main arm: it carries
+# the whole time course, and every analysis below is restricted to one
+# chemistry so the kit difference cannot be mistaken for biology.
+MAIN_PLAT = config.get("revision_platform", "pipseq")
 ANNOTATED_H5AD = config.get(
     "revision_annotated_h5ad",
-    "results/integrated/integrated_by_cellcycle.h5ad",
+    f"results/integrated/integrated_by_cellcycle_{MAIN_PLAT}.h5ad",
 )
 # Reference + query object. ANNOTATED_H5AD holds query cells only, so the
 # uninfected JW18DOX-Ctrl control is absent from it: any rule that needs an
@@ -399,6 +405,8 @@ rule revision_ddr_dynamics:
 
 
 rule revision_cell_cycle_markers:
+    wildcard_constraints:
+        plat = "pipseq|10x"
     """Marker-based cell cycle, and how infection changes it.
 
     Replaces the Cyclum axis for this question: Cyclum ran on a matrix that
@@ -408,21 +416,21 @@ rule revision_cell_cycle_markers:
     absent from the query-only one.
     """
     input:
-        h5ad = ANNOTATED_WITH_REF
+        h5ad = "results/integrated/integrated_by_cellcycle_{plat}_combined.h5ad"
     output:
-        by_library  = f"{REVISION_DIR}/cell_cycle/phase_by_library.csv",
-        contrast    = f"{REVISION_DIR}/cell_cycle/phase_infected_vs_uninfected.csv",
-        vs_titer    = f"{REVISION_DIR}/cell_cycle/score_vs_titer_by_library.csv",
-        ddr         = f"{REVISION_DIR}/cell_cycle/ddr_by_phase.csv",
-        confounds   = f"{REVISION_DIR}/cell_cycle/cell_cycle_confounds.csv",
-        plot        = f"{REVISION_DIR}/cell_cycle/cell_cycle_markers.pdf"
+        by_library  = f"{REVISION_DIR}/cell_cycle/{{plat}}/phase_by_library.csv",
+        contrast    = f"{REVISION_DIR}/cell_cycle/{{plat}}/phase_infected_vs_uninfected.csv",
+        vs_titer    = f"{REVISION_DIR}/cell_cycle/{{plat}}/score_vs_titer_by_library.csv",
+        ddr         = f"{REVISION_DIR}/cell_cycle/{{plat}}/ddr_by_phase.csv",
+        confounds   = f"{REVISION_DIR}/cell_cycle/{{plat}}/cell_cycle_confounds.csv",
+        plot        = f"{REVISION_DIR}/cell_cycle/{{plat}}/cell_cycle_markers.pdf"
     params:
         script     = f"{REVISION_SCRIPTS}/cell_cycle_markers.py",
-        outdir     = f"{REVISION_DIR}/cell_cycle",
+        outdir     = f"{REVISION_DIR}/cell_cycle/{{plat}}",
         uninfected = config.get("uninfected_control_condition", "JW18DOX-Ctrl"),
-        platform   = config.get("revision_platform", "pipseq")
+        platform   = "{plat}"
     log:
-        "logs/revision/cell_cycle_markers.log"
+        "logs/revision/cell_cycle_markers_{plat}.log"
     threads: 4
     resources:
         slurm_partition = config.get("revision_partition", "medium"),
@@ -439,4 +447,44 @@ rule revision_cell_cycle_markers:
             --output-dir {params.outdir} \
             --uninfected {params.uninfected} \
             --platform {params.platform} --verbose
+        """
+
+
+rule revision_cross_kit_cell_cycle:
+    """Does the cell-cycle signal reproduce in the second kit?
+
+    Each kit was analysed independently, with its own uninfected reference and
+    no correction between them, so agreement here is replication rather than
+    an artefact of having aligned the kits to each other. Only the stable
+    infection and D1 contrasts exist in both kits.
+    """
+    input:
+        tables = expand(f"{REVISION_DIR}/cell_cycle/{{plat}}/phase_by_library.csv",
+                        plat=config.get("cell_cycle_platforms", ["pipseq", "10x"]))
+    output:
+        concordance = f"{REVISION_DIR}/cross_kit/cell_cycle_concordance.csv",
+        fractions   = f"{REVISION_DIR}/cross_kit/phase_fractions_by_kit.csv"
+    params:
+        script = f"{REVISION_SCRIPTS}/cross_kit_cell_cycle.py",
+        outdir = f"{REVISION_DIR}/cross_kit",
+        kits   = " ".join(config.get("cell_cycle_platforms", ["pipseq", "10x"])),
+        min_effect = config.get("cross_kit_min_effect", 0.05)
+    log:
+        "logs/revision/cross_kit_cell_cycle.log"
+    threads: 1
+    resources:
+        slurm_partition = config.get("revision_partition", "medium"),
+        mem_mb          = 8000,
+        slurm_time      = "30:00"
+    shell:
+        """
+        exec > {log} 2>&1
+        source $(dirname $(dirname $(which conda)))/etc/profile.d/conda.sh
+        conda activate {SCANPY_ENV}
+
+        python {params.script} \
+            --phase-tables {input.tables} \
+            --kits {params.kits} \
+            --min-effect {params.min_effect} \
+            --output-dir {params.outdir} --verbose
         """

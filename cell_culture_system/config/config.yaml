@@ -22,6 +22,22 @@ filter_script: "../snakemake_scripts/filtering/kallisto_bustools_qcfilter_adata_
 # right setting when the cell cycle is part of the finding. true masks them,
 # which was integrate_v2.py's hard-coded behaviour and the reason the
 # uninfected cells collapsed to one cluster.
+# Build the uninfected cell-cycle reference from one platform only. The time
+# course is PIPseq, so including 10x adds a batch axis for cells the query is
+# never matched to, and that axis can end up driving the clustering. Set to ""
+# to use both platforms.
+# The cell cycle is analysed once per kit, each with its own uninfected
+# reference, and the kits are then compared rather than merged. PIPseq carries
+# the time course and is the main arm; 10X has only Ctrl and D1 and serves as
+# the replication check.
+cell_cycle_platforms: ["pipseq", "10x"]
+
+# Harmony batch correction for the integrations. Drop "replicate" when
+# replicates are nested inside platform, which makes the two covariates work
+# against each other. Raise theta if batches still separate after correction.
+harmony_vars: ["method", "replicate"]
+harmony_theta: 2.0
+
 mask_cell_cycle_genes: false
 
 cell_call: "inflection"

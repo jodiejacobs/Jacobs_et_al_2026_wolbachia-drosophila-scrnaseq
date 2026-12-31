@@ -391,6 +391,9 @@ def cluster_all(
     resolutions=None,
     leiden_resolution=0.5,
     mask_cell_cycle=True,
+    harmony_vars=("method", "replicate"),
+    harmony_theta=2.0,
+    harmony_max_iter=20,
 ):
     """
     Cluster all cells together after correcting for method only.
@@ -431,14 +434,25 @@ def cluster_all(
     print("\nRunning BBKNN (batch_key='method') …")
     # Harmony: corrects PCA embedding for both method and replicate simultaneously.
     import harmonypy
-    ho = harmonypy.run_harmony(
-        adata.obsm["X_pca"][:, :n_pcs],
-        adata.obs,
-        vars_use=["method", "replicate"],
-        max_iter_harmony=20,
-        random_state=42,
-    )
-    adata.obsm["X_pca_harmony"] = ho.Z_corr.T
+    vars_use = [v for v in harmony_vars if v in adata.obs
+                and adata.obs[v].nunique() > 1]
+    dropped = [v for v in harmony_vars if v not in vars_use]
+    if dropped:
+        print(f"  harmony: ignoring {dropped} (absent, or only one value)")
+    if not vars_use:
+        print("  harmony: nothing to correct, using uncorrected PCA")
+        adata.obsm["X_pca_harmony"] = adata.obsm["X_pca"][:, :n_pcs]
+    else:
+        print(f"  harmony: correcting {vars_use} at theta={harmony_theta}")
+        ho = harmonypy.run_harmony(
+            adata.obsm["X_pca"][:, :n_pcs],
+            adata.obs,
+            vars_use=vars_use,
+            theta=[harmony_theta] * len(vars_use),
+            max_iter_harmony=harmony_max_iter,
+            random_state=42,
+        )
+        adata.obsm["X_pca_harmony"] = ho.Z_corr.T
     sc.pp.neighbors(adata, use_rep="X_pca_harmony", n_pcs=n_pcs)
     sc.tl.umap(adata)
 
@@ -460,6 +474,31 @@ def cluster_all(
 
     print(f"\nClustering at resolution={final_resolution} …")
     sc.tl.leiden(adata, resolution=final_resolution, key_added="leiden")
+
+    # Is the clustering about biology or about the library prep? ARI of 0 means
+    # clusters are independent of platform; near 1 means the clusters ARE the
+    # platforms and the correction did not take. Printed rather than inferred
+    # from a UMAP, where overlap is easy to misjudge by eye.
+    if "method" in adata.obs and adata.obs["method"].nunique() > 1:
+        from sklearn.metrics import adjusted_rand_score, adjusted_mutual_info_score
+        meth = adata.obs["method"].astype(str)
+        lei = adata.obs["leiden"].astype(str)
+        ari = adjusted_rand_score(meth, lei)
+        ami = adjusted_mutual_info_score(meth, lei)
+        purity = (pd.crosstab(lei, meth, normalize="index").max(axis=1))
+        print(f"\nPlatform structure check: ARI(leiden, method)={ari:.3f}, "
+              f"AMI={ami:.3f}")
+        print(f"  clusters that are >90% one platform: "
+              f"{int((purity > 0.9).sum())} of {len(purity)}")
+        print("  per-cluster dominant-platform share: "
+              + ", ".join(f"{c}:{v:.2f}" for c, v in purity.sort_index().items()))
+        if ari > 0.25:
+            print("  WARNING: platform explains much of the clustering. Consider "
+                  "--harmony_vars method, a higher --harmony_theta, or building "
+                  "this reference from one platform only.")
+        pd.DataFrame({"cluster": purity.index,
+                      "dominant_platform_share": purity.to_numpy()}).to_csv(
+            os.path.join(fig_dir, f"platform_structure_{sample}.csv"), index=False)
 
     n_clusters = adata.obs["leiden"].nunique()
     print(f"Clusters: {n_clusters}")
@@ -829,6 +868,9 @@ def integrate(
     resolutions=None,
     leiden_resolution=0.5,
     mask_cell_cycle=True,
+    harmony_vars=("method", "replicate"),
+    harmony_theta=2.0,
+    harmony_max_iter=20,
 ):
     os.makedirs(fig_dir, exist_ok=True)
     sc.settings.figdir = fig_dir
@@ -887,6 +929,9 @@ def integrate(
         resolutions=resolutions,
         leiden_resolution=leiden_resolution,
         mask_cell_cycle=mask_cell_cycle,
+        harmony_vars=harmony_vars,
+        harmony_theta=harmony_theta,
+        harmony_max_iter=harmony_max_iter,
     )
 
     # ── Condition enrichment ──────────────────────────────────────────────────
@@ -936,6 +981,14 @@ def main():
     parser.add_argument("--n_pcs",      type=int, default=30)
     parser.add_argument("--resolution", type=float, default=0.5,
                         help="Fixed Leiden resolution (ignored if --optimize_resolution)")
+    parser.add_argument("--harmony_vars", nargs="+", default=["method", "replicate"],
+                        help="obs columns Harmony corrects. Drop 'replicate' when "
+                             "replicates are nested inside method, which makes the "
+                             "two covariates fight each other.")
+    parser.add_argument("--harmony_theta", type=float, default=2.0,
+                        help="correction strength per covariate; harmonypy's own "
+                             "default is 2. Raise it when batches still separate.")
+    parser.add_argument("--harmony_max_iter", type=int, default=20)
     parser.add_argument("--keep_cell_cycle_genes", dest="mask_cell_cycle",
                         action="store_false", default=True,
                         help="let cell-cycle genes into the HVG set, so PCA, "
@@ -962,6 +1015,9 @@ def main():
         resolutions=args.resolutions,
         leiden_resolution=args.resolution,
         mask_cell_cycle=args.mask_cell_cycle,
+        harmony_vars=tuple(args.harmony_vars),
+        harmony_theta=args.harmony_theta,
+        harmony_max_iter=args.harmony_max_iter,
     )
 
 

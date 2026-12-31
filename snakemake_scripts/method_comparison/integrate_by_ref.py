@@ -229,7 +229,8 @@ def load_reference(ref_path, stage_col, pseudotime_col):
 # -----------------------------------------------------------------------------
 
 def load_query_files(query_paths, ref_condition, titer_col,
-                     treatment_col="treatment", infected_only=True):
+                     treatment_col="treatment", infected_only=True,
+                     platform=None, platform_col="method"):
     adatas = []
 
     for path in query_paths:
@@ -273,6 +274,20 @@ def load_query_files(query_paths, ref_condition, titer_col,
             treatment = "Ctrl" if "Ctrl" in basename else "SV"
             a.obs["treatment"] = treatment
             print(f"   Inferred treatment='{treatment}' from filename")
+
+        # Keep query cells to one chemistry. The reference is built from a
+        # single kit, and matching a query cell to a reference of a different
+        # kit transfers a label across a detection difference large enough to
+        # dominate the embedding on its own.
+        if platform and platform_col in a.obs.columns:
+            keep = a.obs[platform_col].astype(str).str.lower() == platform.lower()
+            print(f"   platform=={platform}: {int(keep.sum())}/{a.n_obs} cells")
+            a = a[keep].copy()
+            if a.n_obs == 0:
+                print(f"   WARNING: no {platform} cells -- skipping {path}")
+                continue
+        elif platform:
+            print(f"   WARNING: no '{platform_col}' column; platform filter skipped")
 
         if infected_only and treatment_col in a.obs.columns:
             mask = (
@@ -1441,7 +1456,8 @@ def _sanitize_obs(adata):
 def run(ref_path, query_paths, out_path, fig_dir, sample,
         harmony_vars, ref_condition, titer_col, stage_col,
         pseudotime_col, n_pcs, k_neighbors, n_titer_bins, n_sectors,
-        infected_only, sample_label_col):
+        infected_only, sample_label_col,
+    platform=None):
 
     os.makedirs(fig_dir, exist_ok=True)
     sc.settings.figdir = fig_dir
@@ -1467,6 +1483,7 @@ def run(ref_path, query_paths, out_path, fig_dir, sample,
     query_raw = load_query_files(
         query_paths, ref_condition=ref_condition,
         titer_col=titer_col, infected_only=infected_only,
+        platform=platform,
     )
 
     combined, ref_mask = joint_preprocess_and_harmony(
@@ -1555,6 +1572,9 @@ def main():
                         help="obs columns to correct in Harmony")
     parser.add_argument("--ref_condition",  nargs="+", default=["JW18DOX"],
                         help="cell_line values that are the uninfected reference")
+    parser.add_argument("--platform",       default=None,
+                        help="keep only query cells from this kit (obs 'method'), "
+                             "so reference and query share one chemistry")
     parser.add_argument("--titer_col",      default="wolbachia_titer")
     parser.add_argument("--stage_col",      default="cyclum_stage")
     parser.add_argument("--pseudotime_col", default="cyclum_pseudotime")
@@ -1587,6 +1607,7 @@ def main():
         n_sectors=args.n_sectors,
         infected_only=not args.all_cells,
         sample_label_col=args.sample_label_col,
+        platform=args.platform,
     )
 
 
