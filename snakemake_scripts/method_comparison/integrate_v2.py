@@ -127,8 +127,22 @@ def add_metadata(adata, batch_key):
 # Preprocessing
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _read_gene_file(path):
+    """Gene ids, one per line. None when no file is given, so the caller falls
+    back to the curated set rather than to an empty list."""
+    if not path:
+        return None
+    from pathlib import Path as _P
+    ids = [x.strip() for x in _P(path).read_text().split()
+           if x.strip() and not x.startswith("#")]
+    if not ids:
+        print(f"  WARNING: {path} holds no gene ids; using the default set")
+        return None
+    return ids
+
+
 def preprocess(adata, min_genes, min_cells, n_pcs, n_top_genes=2000,
-               mask_cell_cycle=True):
+               mask_cell_cycle=True, s_genes=None, g2m_genes=None):
     # Remove bacterial / rRNA genes
     bacteria_mask = (
         adata.var_names.str.startswith("GQX67") |
@@ -178,19 +192,35 @@ def preprocess(adata, min_genes, min_cells, n_pcs, n_top_genes=2000,
     print(f"  Median pct_counts_ribo: {adata.obs['pct_counts_ribo'].median():.1f}%")
 
     # ── Cell cycle gene lists (FBgn IDs) ─────────────────────────────────────
-    S_GENES_FBGN = [
+    # Defaults are the curated orthologue sets. Only 16-17/24 S and 10/17 G2M
+    # of them are detected in these libraries, and ten genes is too few to
+    # define a phase: it biased score_genes_cell_cycle towards S and left
+    # every downstream method unable to separate S from G2/M. Pass larger,
+    # data-selected sets with --s-genes and --g2m-genes.
+    DEFAULT_S_GENES_FBGN = [
         'FBgn0005655', 'FBgn0015806', 'FBgn0034898', 'FBgn0011230', 'FBgn0015278',
         'FBgn0019624', 'FBgn0020369', 'FBgn0261933', 'FBgn0020651', 'FBgn0020652',
         'FBgn0015929', 'FBgn0032435', 'FBgn0015308', 'FBgn0011766', 'FBgn0262656',
         'FBgn0010382', 'FBgn0010314', 'FBgn0000499', 'FBgn0015799', 'FBgn0028396',
         'FBgn0015270', 'FBgn0015714', 'FBgn0025926', 'FBgn0003257',
     ]
-    G2M_GENES_FBGN = [
+    DEFAULT_G2M_GENES_FBGN = [
         'FBgn0010114', 'FBgn0010113', 'FBgn0011577', 'FBgn0004107', 'FBgn0003525',
         'FBgn0003124', 'FBgn0025564', 'FBgn0025948', 'FBgn0027548', 'FBgn0005619',
         'FBgn0011739', 'FBgn0002863', 'FBgn0024822', 'FBgn0002610', 'FBgn0010309',
         'FBgn0261823', 'FBgn0036449',
     ]
+    S_GENES_FBGN   = list(s_genes)   if s_genes   else DEFAULT_S_GENES_FBGN
+    G2M_GENES_FBGN = list(g2m_genes) if g2m_genes else DEFAULT_G2M_GENES_FBGN
+    print(f"  Cell cycle sets: S={len(S_GENES_FBGN)} "
+          f"({'supplied' if s_genes else 'default'}), "
+          f"G2M={len(G2M_GENES_FBGN)} "
+          f"({'supplied' if g2m_genes else 'default'})")
+    _ov = set(S_GENES_FBGN) & set(G2M_GENES_FBGN)
+    if _ov:
+        print(f"  WARNING: {len(_ov)} genes are in both sets; "
+              f"score_genes_cell_cycle will count them twice")
+
     # Track which cell cycle genes exist in this dataset (needed to exclude from HVGs)
     cc_genes = set(S_GENES_FBGN) | set(G2M_GENES_FBGN)
     adata.var["cell_cycle"] = adata.var_names.isin(cc_genes)
@@ -391,6 +421,8 @@ def cluster_all(
     resolutions=None,
     leiden_resolution=0.5,
     mask_cell_cycle=True,
+    s_genes=None,
+    g2m_genes=None,
     harmony_vars=("method", "replicate"),
     harmony_theta=2.0,
     harmony_max_iter=20,
@@ -418,7 +450,8 @@ def cluster_all(
     print(adata.obs["method"].value_counts().to_string())
 
     adata = preprocess(adata, min_genes, min_cells, n_pcs,
-                       mask_cell_cycle=mask_cell_cycle)
+                       mask_cell_cycle=mask_cell_cycle,
+                       s_genes=s_genes, g2m_genes=g2m_genes)
     print(f"\nAfter preprocessing: {adata.n_obs} cells, {adata.n_vars} genes")
 
     # Pre-correction UMAP (QC)
@@ -878,6 +911,8 @@ def integrate(
     resolutions=None,
     leiden_resolution=0.5,
     mask_cell_cycle=True,
+    s_genes=None,
+    g2m_genes=None,
     harmony_vars=("method", "replicate"),
     harmony_theta=2.0,
     harmony_max_iter=20,
@@ -939,6 +974,8 @@ def integrate(
         resolutions=resolutions,
         leiden_resolution=leiden_resolution,
         mask_cell_cycle=mask_cell_cycle,
+        s_genes=s_genes,
+        g2m_genes=g2m_genes,
         harmony_vars=harmony_vars,
         harmony_theta=harmony_theta,
         harmony_max_iter=harmony_max_iter,
@@ -1008,6 +1045,12 @@ def main():
                         help="correction strength per covariate; harmonypy's own "
                              "default is 2. Raise it when batches still separate.")
     parser.add_argument("--harmony_max_iter", type=int, default=20)
+    parser.add_argument("--s-genes", default=None,
+                        help="file of S-phase gene ids, one per line; "
+                             "overrides the built-in curated set")
+    parser.add_argument("--g2m-genes", default=None,
+                        help="file of G2/M gene ids, one per line; "
+                             "overrides the built-in curated set")
     parser.add_argument("--keep_cell_cycle_genes", dest="mask_cell_cycle",
                         action="store_false", default=True,
                         help="let cell-cycle genes into the HVG set, so PCA, "
@@ -1034,6 +1077,8 @@ def main():
         resolutions=args.resolutions,
         leiden_resolution=args.resolution,
         mask_cell_cycle=args.mask_cell_cycle,
+        s_genes=_read_gene_file(args.s_genes),
+        g2m_genes=_read_gene_file(args.g2m_genes),
         harmony_vars=tuple(args.harmony_vars),
         harmony_theta=args.harmony_theta,
         harmony_max_iter=args.harmony_max_iter,

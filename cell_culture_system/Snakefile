@@ -118,6 +118,23 @@ CC_FLAG = "" if config.get("mask_cell_cycle_genes", False) else "--keep_cell_cyc
 HARMONY_ARGS = (f'--harmony_vars {" ".join(config.get("harmony_vars", ["method", "replicate"]))}'
                 f' --harmony_theta {config.get("harmony_theta", 2.0)}')
 
+# Data-selected cell-cycle sets, when they exist. Left empty, integrate_v2.py
+# falls back to its curated lists, of which only 16-17/24 S and 10/17 G2M are
+# detected here. These files are a committed INPUT, not a pipeline output:
+# selection needs the anchored reference, which needs integration, so making
+# them a dependency would close a cycle in the DAG. Run
+# rule select_cell_cycle_genes once, copy its two files into
+# config/gene_lists/, commit them, then set these keys.
+_CC_S   = config.get("cell_cycle_s_genes", "")
+_CC_G2M = config.get("cell_cycle_g2m_genes", "")
+if bool(_CC_S) != bool(_CC_G2M):
+    raise ValueError(
+        "set both cell_cycle_s_genes and cell_cycle_g2m_genes, or neither; "
+        f"got s={_CC_S!r} g2m={_CC_G2M!r}. One set supplied and the other "
+        "left at the curated default would make the two phases "
+        "incomparable.")
+CC_SET_ARGS = f"--s-genes {_CC_S} --g2m-genes {_CC_G2M}" if _CC_S else ""
+
 # Main rule that defines the final output
 rule all:
     default_target: True
@@ -747,6 +764,7 @@ rule integrate_uninfected:
     params:
         cc_flag      = CC_FLAG,
         harmony      = HARMONY_ARGS,
+        cc_sets      = CC_SET_ARGS,
         script       = config["integrate_script"],
         sample       = "JW18DOX-Ctrl-{plat}",
         fig_dir      = "results/integrated/figures_uninfected",
@@ -773,7 +791,7 @@ rule integrate_uninfected:
         python {params.script} \
             --files {input.files} \
             --sample {params.sample} \
-            {params.cc_flag} {params.harmony} \
+            {params.cc_flag} {params.harmony} {params.cc_sets} \
             --batch_key batch \
             --min_cells 3 \
             --min_genes 200 \
@@ -793,6 +811,7 @@ rule integrate:
     params:
         cc_flag      = CC_FLAG,
         harmony      = HARMONY_ARGS,
+        cc_sets      = CC_SET_ARGS,
         script        = config["integrate_script"],
         sample        = "wolbachia_infection",
         fig_dir       = "results/integrated/figures",
@@ -820,7 +839,7 @@ rule integrate:
         python {params.script} \
             --files {input.files} \
             --sample {params.sample} \
-            {params.cc_flag} {params.harmony} \
+            {params.cc_flag} {params.harmony} {params.cc_sets} \
             --batch_key batch \
             --min_cells 3 \
             --min_genes 700 \
