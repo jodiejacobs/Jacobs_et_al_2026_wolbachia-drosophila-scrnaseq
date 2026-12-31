@@ -56,6 +56,24 @@ OUTPUTS = [
 PHASES = ["G1", "S", "G2M"]
 
 
+def canonical_phase(v):
+    """Map any spelling of a phase onto G1 / S / G2M, else NaN.
+
+    Sources disagree: score_genes_cell_cycle writes G1, S, G2M; Cyclum writes
+    G0/G1, S, G2/M. Compared literally, "G2/M" is not "G2M", so a whole phase
+    counts as zero and reads as a biological absence rather than a naming
+    difference.
+    """
+    t = "".join(ch for ch in str(v).upper() if ch.isalnum())
+    if t in ("G0G1", "G1", "G0"):
+        return "G1"
+    if t == "S":
+        return "S"
+    if t in ("G2M", "G2", "M"):
+        return "G2M"
+    return np.nan
+
+
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -66,9 +84,15 @@ def parse_args():
                    help="condition treated as the uninfected baseline")
     p.add_argument("--platform", default="pipseq",
                    help="restrict to one platform; 'all' to pool")
+    p.add_argument("--phase-col", default="phase",
+                   help="obs column holding the phase. Defaults to the "
+                        "marker-based 'phase' from score_genes_cell_cycle, "
+                        "which covers every cell. The Cyclum stage columns "
+                        "are set on the reference only, so using one makes "
+                        "every query fraction zero.")
     p.add_argument("--min-cells", type=int, default=50,
                    help="libraries with fewer cells are dropped")
-    for k in ("condition", "platform", "replicate", "phase", "titer", "timepoint"):
+    for k in ("condition", "platform", "replicate", "titer", "timepoint"):
         p.add_argument(f"--{k}-col", default=None)
     p.add_argument("--verbose", action="store_true")
     return p.parse_args()
@@ -84,7 +108,7 @@ def phase_fractions(obs, cols):
     rows = []
     for lib, g in obs.groupby("_library", observed=True):
         n = len(g)
-        counts = g[cols["phase"]].astype(str).str.upper().value_counts()
+        counts = g["_phase"].value_counts()
         row = {"library": lib,
                "condition": g[cols["condition"]].astype(str).iloc[0],
                "n_cells": n}
@@ -105,8 +129,9 @@ def main():
     adata = ad.read_h5ad(args.input)
     cols = resolve_many(
         adata, ["condition", "platform", "replicate", "phase", "titer", "timepoint"],
-        {k: getattr(args, f"{k}_col") for k in
-         ("condition", "platform", "replicate", "phase", "titer", "timepoint")},
+        {**{k: getattr(args, f"{k}_col") for k in
+            ("condition", "platform", "replicate", "titer", "timepoint")},
+         "phase": args.phase_col if args.phase_col in adata.obs else None},
         optional=("timepoint", "replicate"),
     )
     log.info("obs columns: %s", cols)
@@ -131,11 +156,25 @@ def main():
                     len(small), args.min_cells, small)
         adata = adata[~adata.obs["_library"].isin(small)].copy()
 
+    adata.obs["_phase"] = [canonical_phase(v) for v in adata.obs[cols["phase"]]]
     obs = adata.obs
-    phase_vals = sorted(obs[cols["phase"]].astype(str).str.upper().unique())
-    log.info("phase values present: %s", phase_vals)
-    log.info("phase distribution overall: %s",
-             obs[cols["phase"]].astype(str).str.upper().value_counts().to_dict())
+    log.info("phase column %r, raw values %s", cols["phase"],
+             sorted(map(str, adata.obs[cols["phase"]].unique()))[:8])
+    log.info("after canonicalising: %s",
+             obs["_phase"].value_counts(dropna=False).to_dict())
+    # Report every phase-like column, so one that labels the reference but not
+    # the query is obvious instead of silently zeroing the query fractions.
+    for c in ("phase", "cyclum_stage", "cc_stage"):
+        if c in obs:
+            lab = int(pd.Series([canonical_phase(v) for v in obs[c]]).notna().sum())
+            log.info("  candidate %-13s labels %d/%d cells", c, lab, len(obs))
+    n_lab = int(obs["_phase"].notna().sum())
+    if n_lab < 0.5 * len(obs):
+        bail(f"only {n_lab} of {len(obs)} cells carry a usable phase in "
+             f"{cols['phase']!r}. A column that labels the reference but not "
+             f"the query makes every query fraction zero. Pass --phase-col "
+             f"with a column that covers all cells.",
+             [out / n for n in OUTPUTS])
 
     # ── 1. phase composition per library ─────────────────────────────────────
     per_lib = phase_fractions(obs, cols)
@@ -215,7 +254,7 @@ def main():
         tmp = src.copy()
         sc.tl.score_genes(tmp, present, score_name="_s")
         d = pd.DataFrame({"score": tmp.obs["_s"].to_numpy(float),
-                          "phase": obs[cols["phase"]].astype(str).str.upper().to_numpy(),
+                          "phase": obs["_phase"].to_numpy(),
                           "condition": obs[cols["condition"]].astype(str).to_numpy(),
                           "library": obs["_library"].to_numpy()})
         for (ph, cond), g in d.groupby(["phase", "condition"], observed=True):
@@ -231,7 +270,7 @@ def main():
     # the cell cycle result is about filtering, not biology.
     rows = []
     depth = "n_counts" if "n_counts" in obs else ("total_counts" if "total_counts" in obs else None)
-    for ph, g in obs.groupby(obs[cols["phase"]].astype(str).str.upper(), observed=True):
+    for ph, g in obs.groupby(obs["_phase"].fillna("unlabelled"), observed=True):
         row = {"phase": ph, "n_cells": len(g)}
         if depth:
             row["median_depth"] = float(np.median(g[depth].astype(float)))
